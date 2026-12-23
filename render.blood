@@ -1,0 +1,257 @@
+/// Plain-text renderers. Every function returns a complete string; the CLI writes it to
+/// stdout and the MCP server wraps the same strings as text content.
+namespace hemogram.render
+
+priv fn money_usd(v: f64) -> str {
+    hemogram.core.money(hemogram.core.cents(v))
+}
+
+priv fn count(n: u64, one: str, many: str) -> str {
+    if n == 1 { "${n} ${one}" } else { "${n} ${many}" }
+}
+
+/// Byte size with a unit that fits: `N.N GB`, `N.N MB`, `N KB`.
+pub fn fmt_size(n: u64) -> str {
+    if n >= 1_073_741_824u64 { return hemogram.core.gb(n) }
+    if n >= 1_048_576u64 {
+        let tenths: u64 = n * 10u64 / 1_048_576u64
+        return "${tenths / 10}.${tenths % 10} MB"
+    }
+    if n >= 1024u64 { return "${n / 1024u64} KB" }
+    "${n} B"
+}
+
+pub fn render_sources(doc: hemogram.model.ResumeDoc) -> str {
+    let out: str = "sources:"
+    for s in doc.sources {
+        out.push(" ${s.name} ")
+        if s.ok { out.push("ok") } else {
+            out.push("unavailable (")
+            out.push(hemogram.util.shorten(hemogram.util.one_line(s.detail), 60))
+            out.push(")")
+        }
+    }
+    out
+}
+
+/// Body shared by `resume` and `brief`: journal, then one block per project.
+pub fn resume_body(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, now_ms: i64) -> str needs { std.sys.Clock } {
+    let out: str = render_sources(doc)
+    out.push("\n")
+
+    // Journal
+    if doc.daily.date.is_empty() {
+        out.push("\njournal: no daily note found\n")
+    } else {
+        out.push("\njournal ${doc.daily.date} · ${doc.daily.note} · ${doc.daily.open} open\n")
+        for t in doc.daily.tasks {
+            out.push("  - [ ] ${hemogram.util.shorten(hemogram.util.one_line(t.text), 100)}\n")
+        }
+    }
+
+    for p in doc.projects {
+        out.push("\n== ${p.project}")
+        if !p.base.is_empty() { out.push("  ${p.base}") }
+        out.push("\n")
+
+        if p.worktrees.len() > 0 {
+            out.push("  worktrees\n")
+            let shown: u64 = std.num.min(p.worktrees.len(), 8u64)
+            for wi in 0..shown {
+                let w: hemogram.model.WorktreeView = p.worktrees[wi].clone()
+                out.push("    ${w.task}")
+                out.push("  ${w.runtime}")
+                if w.sessions > 0 { out.push("  ${count(w.sessions, "session", "sessions")}") }
+                if w.engram_sessions > 0 { out.push("  ${count(w.engram_sessions, "memory session", "memory sessions")}") }
+                out.push("  last ${hemogram.util.ago(now_ms, w.last_active_ms)}")
+                if !w.agent.is_empty() {
+                    out.push("  ${w.agent}")
+                    let role: str = cfg.role_of(w.agent)
+                    if !role.is_empty() { out.push(" (${role})") }
+                }
+                if !w.title.is_empty() { out.push("  ${hemogram.util.shorten(hemogram.util.one_line(w.title), 60)}") }
+                if w.cost_usd > 0.0 { out.push("  ${money_usd(w.cost_usd)}") }
+                out.push("\n")
+            }
+            if p.worktrees.len() > shown {
+                out.push("    ... ${p.worktrees.len() - shown} older worktrees (--json lists all)\n")
+            }
+        }
+        if p.sessions.len() > 0 {
+            out.push("  recent sessions\n")
+            for s in p.sessions {
+                out.push("    ${s.updated}  ${s.agent}")
+                let role: str = cfg.role_of(s.agent)
+                if !role.is_empty() { out.push(" (${role})") }
+                out.push("  ${s.model}  ${s.worktree}  ${hemogram.util.shorten(hemogram.util.one_line(s.title), 60)}")
+                if s.cost_usd > 0.0 { out.push("  ${money_usd(s.cost_usd)}") }
+                out.push("\n")
+            }
+        }
+        if p.memories.len() > 0 || p.review_due > 0 {
+            out.push("  memory (Engram)")
+            if p.review_due > 0 { out.push(" · ${p.review_due} review due") }
+            out.push("\n")
+            for m in p.memories {
+                out.push("    ${m.updated}  ${m.kind}  ${hemogram.util.shorten(hemogram.util.one_line(m.title), 70)}")
+                if !m.topic_key.is_empty() { out.push("  [${m.topic_key}]") }
+                if m.due { out.push("  (due)") }
+                out.push("\n")
+            }
+        }
+        if p.open_todos > 0 {
+            out.push("  open todos (OpenCode) · ${p.open_todos} total")
+            out.push("\n")
+            for t in p.todos {
+                out.push("    - ${hemogram.util.shorten(hemogram.util.one_line(t.text), 80)}")
+                if !t.tags.is_empty() { out.push("  [${t.tags}]") }
+                if !t.note.is_empty() { out.push("  (${hemogram.util.shorten(hemogram.util.one_line(t.note), 40)})") }
+                out.push("\n")
+            }
+        }
+        if p.notes.len() > 0 {
+            out.push("  notes (Obsidian)\n")
+            for n in p.notes {
+                out.push("    ${hemogram.util.shorten(n.note, 80)}")
+                if n.open_tasks > 0 { out.push("  (${n.open_tasks} open)") }
+                out.push("\n")
+            }
+        }
+        if p.tasks.len() > 0 {
+            out.push("  open tasks (Obsidian)\n")
+            for t in p.tasks {
+                out.push("    - [ ] ${hemogram.util.shorten(hemogram.util.one_line(t.text), 80)}  — ${hemogram.util.shorten(t.note, 60)}\n")
+            }
+        }
+    }
+    out
+}
+
+/// Text for `hemogram resume`.
+pub fn render_resume(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, now_ms: i64) -> str needs { std.sys.Clock } {
+    let out: str = resume_body(doc, cfg, now_ms)
+    if doc.projects.len() == 0 {
+        out.push("\nno matching projects\n")
+    }
+    out
+}
+
+/// Markdown context pack for `hemogram brief` (meant to be pasted into an agent session).
+pub fn render_brief(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, now_ms: i64) -> str needs { std.sys.Clock } {
+    let out: str = "# Hemogram brief — ${doc.generated_at}\n\n"
+    out.push(resume_body(doc, cfg, now_ms))
+    out.push("\n(Generated read-only by hemogram from OpenCode, Engram and the Obsidian vault.)\n")
+    out
+}
+
+/// Text for `hemogram usage`.
+pub fn render_usage(doc: hemogram.model.UsageDoc) -> str {
+    let out: str = "Hemogram usage · "
+    if doc.days <= 0 { out.push("all time") } else { out.push("last ${doc.days} days (since ${doc.since})") }
+    out.push(" · ${doc.sessions} sessions · ${doc.runs} runs · ${hemogram.core.money(hemogram.core.cents(doc.total_cost_usd))}\n")
+    out.push("\nby project\n")
+    for p in doc.projects {
+        out.push("  ${money_usd(p.cost_usd)}  ${p.project}  ${p.sessions} sessions · ${p.runs} runs · ${p.input} in / ${p.output} out · last ${p.last_active}\n")
+    }
+    out.push("\nby agent\n")
+    for a in doc.agents {
+        out.push("  ${money_usd(a.cost_usd)}  ${a.agent}")
+        if !a.role.is_empty() { out.push(" (${a.role})") }
+        out.push("  ${a.sessions} sessions · ${a.runs} runs\n")
+    }
+    out.push("\nby model\n")
+    for m in doc.models {
+        out.push("  ${money_usd(m.cost_usd)}  ${m.model}  ${m.runs} runs\n")
+    }
+    out
+}
+
+/// Text for `hemogram health`.
+pub fn render_health(doc: hemogram.model.HealthDoc) -> str {
+    let out: str = "Hemogram health: ${doc.status}\n\n"
+    let oc: hemogram.model.DbHealth = doc.opencode.clone()
+    out.push("opencode  ")
+    if oc.exists && oc.error.is_empty() { out.push("ok") } else { out.push("unavailable") }
+    out.push("  ${oc.path}\n")
+    if oc.error.is_empty() {
+        out.push("  ${fmt_size(oc.bytes)} file · ${fmt_size(oc.used_bytes)} used · ${fmt_size(oc.free_bytes)} free (${oc.free_pct}%) · ${oc.detail}\n")
+    } else {
+        out.push("  ${oc.error}\n")
+    }
+    let en: hemogram.model.EngramHealth = doc.engram.clone()
+    out.push("engram    ")
+    if en.exists { out.push("ok") } else { out.push("unavailable") }
+    out.push("  ${en.path}\n")
+    if en.error.is_empty() {
+        out.push("  ${fmt_size(en.bytes)} file · ${en.observations} observations · ${en.memories} memories · ${en.review_due} review due\n")
+    } else {
+        out.push("  ${en.error}\n")
+    }
+    let vd: hemogram.model.VaultHealth = doc.vault.clone()
+    out.push("vault     ")
+    if vd.exists { out.push("ok") } else { out.push("unavailable") }
+    out.push("  ${vd.path}\n")
+    if vd.error.is_empty() {
+        out.push("  ${vd.notes} notes · ${vd.open_tasks} open tasks · latest daily ${vd.latest_daily}\n")
+    } else {
+        out.push("  ${vd.error}\n")
+    }
+    if doc.warnings.len() > 0 {
+        out.push("\nwarnings\n")
+        for w in doc.warnings { out.push("  - ${w}\n") }
+    }
+    out
+}
+
+/// Text for `hemogram tasks`: markdown checkbox lines that can be pasted back into a note.
+pub fn render_tasks(doc: hemogram.model.TasksDoc) -> str {
+    let out: str = "Hemogram tasks"
+    if !doc.project.is_empty() { out.push(" · ${doc.project}") }
+    out.push(" · ${doc.count} open\n")
+    for t in doc.tasks {
+        out.push("- [ ] ${hemogram.util.one_line(t.text)}")
+        if !t.tags.is_empty() { out.push("  ${t.tags}") }
+        out.push("  — [[${hemogram.vault.note_title(t.note)}]]")
+        if !t.date.is_empty() { out.push(" (${t.date})") }
+        out.push("\n")
+    }
+    out
+}
+
+test "renderers produce stable lines" {
+    let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+    let doc: hemogram.model.ResumeDoc = hemogram.model.ResumeDoc {
+        generated_at: "2026-12-23 15:00",
+        today: "2026-12-23",
+        sources: [hemogram.model.SourceView { name: "opencode", ok: true, detail: "ok" }],
+        daily: hemogram.model.DailyView { date: "2026-12-23", note: "Daily Notes/2026-12-23.md", open: 1, tasks: [hemogram.model.TaskView { text: "Ship it", note: "", date: "2026-12-23", tags: "" }] },
+        projects: [hemogram.model.ProjectResume {
+            project: "finance",
+            base: "/home/u/dev/finance",
+            worktrees: [hemogram.model.WorktreeView { project: "finance", task: "main", path: "/home/u/dev/finance", runtime: "opencode", sessions: 2, engram_sessions: 0, last_active: "2026-12-23 15:00", last_active_ms: 1798027200000i64, agent: "odin", title: "ledger", cost_usd: 1.5 }],
+            sessions: [], memories: [], review_due: 0, open_todos: 0, todos: [], notes: [], tasks: [],
+        }],
+    }
+    provide { std.sys.Clock.Fixed } {
+        let text: str = render_resume(doc, cfg, 1798027200000i64)
+        assert text.contains("sources: opencode ok")
+        assert text.contains("journal 2026-12-23")
+        assert text.contains("== finance")
+        assert text.contains("$1.50")
+        let brief: str = render_brief(doc, cfg, 1798027200000i64)
+        assert brief.starts_with("# Hemogram brief")
+    }
+    let h: hemogram.model.HealthDoc = hemogram.model.HealthDoc {
+        status: "ok",
+        opencode: hemogram.model.DbHealth { path: "/x/opencode.db", exists: true, bytes: 12_288_000_000, used_bytes: 3_200_000_000, free_bytes: 9_000_000_000, free_pct: 74, detail: "schema session_v2 · 10 sessions", error: "" },
+        engram: hemogram.model.EngramHealth { path: "/x/engram.db", exists: true, bytes: 130_000_000, observations: 8245, memories: 5800, review_due: 183, detail: "", error: "" },
+        vault: hemogram.model.VaultHealth { path: "/x/vault", exists: true, notes: 620, open_tasks: 1308, latest_daily: "2026-12-23", error: "" },
+        warnings: ["1 Engram memories are due for review"],
+    }
+    let ht: str = render_health(h)
+    assert ht.contains("Hemogram health: ok")
+    assert ht.contains("74%")
+    assert ht.contains("warnings")
+    assert fmt_size(130_000_000) == "123.9 MB"
+    assert fmt_size(4200) == "4 KB"
+}
