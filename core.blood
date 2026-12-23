@@ -1,0 +1,812 @@
+/// Aggregation core: turns the three read-only sources (OpenCode, Engram, Obsidian) into the
+/// views printed by the CLI and returned by the MCP tools. Pure except for local-time labels.
+namespace hemogram.core
+
+pub struct Ctx {
+    pub now_ms: i64,
+    pub now_utc: str,
+    pub today: str,
+    pub generated_at: str,
+    pub filter: str,
+    pub limit: u64,
+}
+
+pub fn Ctx.new(now_ms: i64, now_utc: str, today: str, generated_at: str, filter: str, limit: u64) -> Ctx {
+    Ctx { now_ms, now_utc: now_utc.clone(), today: today.clone(), generated_at: generated_at.clone(), filter: filter.clone(), limit }
+}
+
+priv fn find_key(keys: Vec<str>, key: str) -> Option<u64> {
+    for i in 0..keys.len() {
+        if keys[i] == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn add_key(mut keys: Vec<str>, key: str) {
+    for k in keys {
+        if k == key { return }
+    }
+    keys.push(key.clone())
+}
+
+/// Rounds a dollar amount to integer cents, so sorting and totals never rely on float order.
+pub fn cents(v: f64) -> i64 {
+    let x: f64 = v * 100.0 + 0.5
+    x.to_i64()
+}
+
+/// Formats integer cents as `$12.34`.
+pub fn money(c: i64) -> str {
+    let neg: bool = c < 0
+    let a: i64 = if neg { -c } else { c }
+    let whole: i64 = a / 100
+    let frac: i64 = a % 100
+    let pad: str = if frac < 10 { "0" } else { "" }
+    let out: str = if neg { "-$" } else { "$" }
+    out.push("${whole}.${pad}${frac}")
+    out
+}
+
+struct SessAcc {
+    ms: i64,
+    view: hemogram.model.SessionView,
+}
+
+struct TaskAcc {
+    sort: str,
+    view: hemogram.model.TaskView,
+}
+
+struct NoteAcc {
+    ms: i64,
+    view: hemogram.model.NoteView,
+}
+
+struct WtAcc {
+    task: str,
+    path: str,
+    sessions: u64,
+    engram_sessions: u64,
+    last_ms: i64,
+    last_text: str,
+    agent: str,
+    title: str,
+    cost_cents: i64,
+    has_oc: bool,
+    has_en: bool,
+}
+
+struct ProjAcc {
+    last_ms: i64,
+    view: hemogram.model.ProjectResume,
+}
+
+priv fn worktree_task(s: hemogram.opencode.OcSession) -> str {
+    if s.task.is_empty() { "main".clone() } else { s.task.clone() }
+}
+
+/// Builds the `resume` view: daily note, then each project with its worktrees, recent
+/// top-level sessions, Engram memories, OpenCode todos, vault notes and vault tasks.
+pub fn build_resume(
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    vd: hemogram.vault.VaultData,
+    cfg: hemogram.config.Config,
+    ctx: Ctx,
+) -> hemogram.model.ResumeDoc needs { std.sys.Clock } {
+    let filter: str = hemogram.util.lower(ctx.filter)
+
+    // Sources summary
+    let sources: Vec<hemogram.model.SourceView> = []
+    let oc_detail: str = if oc.ok { "${oc.schema} · ${oc.sessions.len()} sessions · ${oc.todos.len()} open todos" } else { oc.error.clone() }
+    let en_detail: str = if en.ok { "${en.observations} observations · ${en.memories.len()} memories · ${en.due} review due" } else { en.error.clone() }
+    let vd_detail: str = if vd.ok { "${vd.notes.len()} notes · ${vd.tasks.len()} open tasks" } else { vd.error.clone() }
+    sources.push(hemogram.model.SourceView { name: "opencode", ok: oc.ok, detail: oc_detail })
+    sources.push(hemogram.model.SourceView { name: "engram", ok: en.ok, detail: en_detail })
+    sources.push(hemogram.model.SourceView { name: "vault", ok: vd.ok, detail: vd_detail })
+
+    // Latest daily note that is not in the future
+    let best_date: str = ""
+    let best_rel: str = ""
+    let best_open: u64 = 0
+    for n in vd.notes {
+        if !n.daily || n.date.is_empty() { continue }
+        if n.date > ctx.today { continue }
+        if n.date > best_date {
+            best_date = n.date.clone()
+            best_rel = n.rel.clone()
+            best_open = n.open_tasks
+        }
+    }
+    let daily_tasks: Vec<hemogram.model.TaskView> = []
+    for t in vd.tasks {
+        if t.note == best_rel {
+            daily_tasks.push(hemogram.model.TaskView { text: t.text.clone(), note: t.note.clone(), date: t.date.clone(), tags: t.tags.clone() })
+        }
+    }
+    let daily: hemogram.model.DailyView = hemogram.model.DailyView { date: best_date, note: best_rel, open: best_open, tasks: daily_tasks }
+
+    // Candidate projects
+    let keys: Vec<str> = []
+    for s in oc.sessions { add_key(mut keys, s.project) }
+    for m in en.memories { add_key(mut keys, hemogram.util.lower(m.project)) }
+    for t in oc.todos { add_key(mut keys, t.project) }
+
+    let accs: Vec<ProjAcc> = []
+    for k in keys {
+        if !filter.is_empty() && !k.contains(filter) { continue }
+        let acc: ProjAcc = project_resume(k, oc, en, vd, cfg, ctx)
+        accs.push(acc)
+    }
+    accs.sort_by { (a: ProjAcc, b: ProjAcc) -> Ordering => b.last_ms.cmp(a.last_ms) }
+
+    let projects: Vec<hemogram.model.ProjectResume> = []
+    let caps: u64 = if filter.is_empty() { 8u64 } else { accs.len() }
+    let take: u64 = std.num.min(accs.len(), caps)
+    for i in 0..take {
+        projects.push(accs[i].view.clone())
+    }
+
+    hemogram.model.ResumeDoc { generated_at: ctx.generated_at.clone(), today: ctx.today.clone(), sources, daily, projects }
+}
+
+priv fn project_resume(
+    key: str,
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    vd: hemogram.vault.VaultData,
+    cfg: hemogram.config.Config,
+    ctx: Ctx,
+) -> ProjAcc needs { std.sys.Clock } {
+    let limit: u64 = if ctx.limit == 0 { 1 } else { ctx.limit }
+    let filter: str = hemogram.util.lower(ctx.filter)
+
+    // Base checkout: the most recent OpenCode session's repository root.
+    let base: str = ""
+    let base_ms: i64 = -1
+    let last_ms: i64 = 0
+    for s in oc.sessions {
+        if s.project != key { continue }
+        if s.updated_ms > last_ms { last_ms = s.updated_ms }
+        if s.updated_ms > base_ms {
+            base_ms = s.updated_ms
+            base = s.base.clone()
+        }
+    }
+
+    // OpenCode sessions grouped by worktree task.
+    let wts: Vec<WtAcc> = []
+    for s in oc.sessions {
+        if s.project != key { continue }
+        let task: str = worktree_task(s)
+        let idx: Option<u64> = find_wt(wts, task)
+        let at: u64 = if idx is .Some(i) { i } else {
+            let path: str = if s.directory.is_empty() || s.task.is_empty() { base.clone() } else { s.directory.clone() }
+            wts.push(WtAcc { task: task.clone(), path, sessions: 0, engram_sessions: 0, last_ms: 0, last_text: "", agent: "", title: "", cost_cents: 0, has_oc: true, has_en: false })
+            wts.len() - 1
+        }
+        wts[at].has_oc = true
+        wts[at].cost_cents += cents(s.cost)
+        if s.updated_ms > wts[at].last_ms {
+            wts[at].last_ms = s.updated_ms
+            wts[at].last_text = hemogram.util.local_stamp(s.updated_ms)
+        }
+        if !s.is_child {
+            wts[at].sessions += 1
+            if s.updated_ms >= wts[at].last_ms || wts[at].agent.is_empty() {
+                wts[at].agent = s.agent.clone()
+                wts[at].title = s.title.clone()
+            }
+        }
+    }
+    // Engram sessions add Claude worktrees and activity for tasks with no OpenCode session.
+    for es in en.sessions {
+        if hemogram.util.lower(es.project) != key { continue }
+        let (es_base, es_task) = hemogram.util.split_worktree(es.directory, base)
+        if es_task.is_empty() { continue }
+        let idx: Option<u64> = find_wt(wts, es_task)
+        let at: u64 = if idx is .Some(i) { i } else {
+            wts.push(WtAcc { task: es_task.clone(), path: es.directory.clone(), sessions: 0, engram_sessions: 0, last_ms: 0, last_text: "", agent: "", title: "", cost_cents: 0, has_oc: false, has_en: true })
+            wts.len() - 1
+        }
+        let _ = es_base
+        wts[at].engram_sessions += 1
+        let ms: i64 = hemogram.util.parse_utc_ms(es.started)
+        if ms > wts[at].last_ms {
+            wts[at].last_ms = ms
+            wts[at].last_text = hemogram.util.stamp_minute(es.started)
+        }
+    }
+    wts.sort_by { (a: WtAcc, b: WtAcc) -> Ordering => b.last_ms.cmp(a.last_ms) }
+    let worktrees: Vec<hemogram.model.WorktreeView> = []
+    for w in wts {
+        let runtime: str = if w.has_oc && w.has_en { "mixed" } else if w.has_en { "claude" } else { "opencode" }
+        worktrees.push(hemogram.model.WorktreeView {
+            project: key.clone(),
+            task: w.task.clone(),
+            path: w.path.clone(),
+            runtime: runtime.clone(),
+            sessions: w.sessions,
+            engram_sessions: w.engram_sessions,
+            last_active: w.last_text.clone(),
+            last_active_ms: w.last_ms,
+            agent: w.agent.clone(),
+            title: w.title.clone(),
+            cost_usd: w.cost_cents.to_f64() / 100.0,
+        })
+    }
+
+    // Recent top-level sessions (automation sessions only when a project is requested).
+    let saccs: Vec<SessAcc> = []
+    for s in oc.sessions {
+        if s.project != key || s.is_child { continue }
+        if s.automated && filter.is_empty() { continue }
+        saccs.push(SessAcc {
+            ms: s.updated_ms,
+            view: hemogram.model.SessionView {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                agent: s.agent.clone(),
+                model: s.model.clone(),
+                updated: hemogram.util.local_stamp(s.updated_ms),
+                worktree: worktree_task(s),
+                cost_usd: cents(s.cost).to_f64() / 100.0,
+            },
+        })
+    }
+    saccs.sort_by { (a: SessAcc, b: SessAcc) -> Ordering => b.ms.cmp(a.ms) }
+    let sessions: Vec<hemogram.model.SessionView> = []
+    for i in 0..std.num.min(saccs.len(), limit) { sessions.push(saccs[i].view.clone()) }
+
+    // Engram memories for the project (already newest first).
+    let memories: Vec<hemogram.model.MemoryView> = []
+    let review_due: u64 = 0
+    let project_memories: u64 = 0
+    for m in en.memories {
+        if hemogram.util.lower(m.project) != key { continue }
+        project_memories += 1
+        if m.due { review_due += 1 }
+        if memories.len() < limit {
+            memories.push(hemogram.model.MemoryView {
+                id: m.id,
+                kind: m.kind.clone(),
+                title: m.title.clone(),
+                topic_key: m.topic_key.clone(),
+                updated: hemogram.util.stamp_minute(m.updated),
+                due: m.due,
+            })
+        }
+    }
+
+    // OpenCode todos for the project, newest first.
+    let taccs: Vec<TaskAcc> = []
+    let open_todos: u64 = 0
+    for t in oc.todos {
+        if t.project != key { continue }
+        open_todos += 1
+        taccs.push(TaskAcc {
+            sort: "",
+            view: hemogram.model.TaskView {
+                text: hemogram.util.one_line(t.text),
+                note: t.session_title.clone(),
+                date: hemogram.util.local_date(t.updated_ms),
+                tags: t.priority.clone(),
+            },
+        })
+    }
+    let todos: Vec<hemogram.model.TaskView> = []
+    for i in 0..std.num.min(taccs.len(), limit) { todos.push(taccs[i].view.clone()) }
+
+    // Vault notes and tasks for the project.
+    let naccs: Vec<NoteAcc> = []
+    for n in vd.notes {
+        if n.daily { continue }
+        if !hemogram.config.note_matches(cfg, key, n.rel, n.title) { continue }
+        naccs.push(NoteAcc {
+            ms: n.mtime_ms,
+            view: hemogram.model.NoteView { note: n.rel.clone(), title: n.title.clone(), date: n.date.clone(), open_tasks: n.open_tasks },
+        })
+    }
+    naccs.sort_by { (a: NoteAcc, b: NoteAcc) -> Ordering => b.ms.cmp(a.ms) }
+    let notes: Vec<hemogram.model.NoteView> = []
+    for i in 0..std.num.min(naccs.len(), limit) { notes.push(naccs[i].view.clone()) }
+
+    let dated: Vec<TaskAcc> = []
+    let undated: Vec<TaskAcc> = []
+    for t in vd.tasks {
+        let title: str = hemogram.vault.note_title(t.note)
+        if !hemogram.config.note_matches(cfg, key, t.note, title) { continue }
+        let acc: TaskAcc = TaskAcc { sort: t.date.clone(), view: hemogram.model.TaskView { text: t.text.clone(), note: t.note.clone(), date: t.date.clone(), tags: t.tags.clone() } }
+        if t.date.is_empty() { undated.push(acc) } else { dated.push(acc) }
+    }
+    dated.sort_by { (a: TaskAcc, b: TaskAcc) -> Ordering => b.sort.cmp(a.sort) }
+    let tasks: Vec<hemogram.model.TaskView> = []
+    for a in dated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
+    for a in undated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
+
+    let view: hemogram.model.ProjectResume = hemogram.model.ProjectResume {
+        project: key.clone(),
+        base: base.clone(),
+        worktrees,
+        sessions,
+        memories,
+        review_due,
+        open_todos,
+        todos,
+        notes,
+        tasks,
+    }
+    let last: i64 = std.num.max(last_ms, memory_last_ms(en, key))
+    let _ = project_memories
+    ProjAcc { last_ms: last, view }
+}
+
+priv fn find_wt(wts: Vec<WtAcc>, task: str) -> Option<u64> {
+    for i in 0..wts.len() {
+        if wts[i].task == task { return .Some(i) }
+    }
+    .None
+}
+
+priv fn memory_last_ms(en: hemogram.engram.EngData, key: str) -> i64 {
+    let best: i64 = 0
+    for m in en.memories {
+        if hemogram.util.lower(m.project) != key { continue }
+        let ms: i64 = hemogram.util.parse_utc_ms(m.updated)
+        if ms > best { best = ms }
+    }
+    best
+}
+
+/// Result type for `--project` filters: whether any project matched.
+pub fn has_project(doc: hemogram.model.ResumeDoc) -> bool {
+    !doc.projects.is_empty()
+}
+
+struct UProj {
+    key: str,
+    sessions: u64,
+    runs: u64,
+    cents: i64,
+    input: u64,
+    output: u64,
+    last_ms: i64,
+}
+
+struct UAgent {
+    agent: str,
+    sessions: u64,
+    runs: u64,
+    cents: i64,
+}
+
+struct UModel {
+    model: str,
+    runs: u64,
+    cents: i64,
+}
+
+priv fn find_uproj(xs: Vec<UProj>, key: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_uagent(xs: Vec<UAgent>, agent: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i].agent == agent { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_umodel(xs: Vec<UModel>, model: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i].model == model { return .Some(i) }
+    }
+    .None
+}
+
+/// Builds the `usage` view over the last `days` (0 = all time): cost and tokens per project,
+/// runs per agent (with its configured role) and per model.
+pub fn build_usage(
+    oc: hemogram.opencode.OcData,
+    cfg: hemogram.config.Config,
+    ctx: Ctx,
+    days: i64,
+) -> hemogram.model.UsageDoc needs { std.sys.Clock } {
+    let cutoff_ms: i64 = if days <= 0 { 0 } else { ctx.now_ms - days * 86_400_000i64 }
+    let since: str = if days <= 0 { "all time".clone() } else { hemogram.util.local_date(cutoff_ms) }
+    let projs: Vec<UProj> = []
+    let agents: Vec<UAgent> = []
+    let models: Vec<UModel> = []
+    let total_cents: i64 = 0
+    let total_sessions: u64 = 0
+    let total_runs: u64 = 0
+    for s in oc.sessions {
+        if s.updated_ms < cutoff_ms { continue }
+        if s.model.is_empty() { continue }
+        let c: i64 = cents(s.cost)
+        total_cents += c
+        total_runs += 1
+        if !s.is_child { total_sessions += 1 }
+
+        let pi: u64 = if find_uproj(projs, s.project) is .Some(i) { i } else {
+            projs.push(UProj { key: s.project.clone(), sessions: 0, runs: 0, cents: 0, input: 0, output: 0, last_ms: 0 })
+            projs.len() - 1
+        }
+        projs[pi].runs += 1
+        if !s.is_child { projs[pi].sessions += 1 }
+        projs[pi].cents += c
+        projs[pi].input += s.tokens_in
+        projs[pi].output += s.tokens_out
+        if s.updated_ms > projs[pi].last_ms { projs[pi].last_ms = s.updated_ms }
+
+        let agent_name: str = if s.agent.is_empty() { "unknown".clone() } else { s.agent.clone() }
+        let ai: u64 = if find_uagent(agents, agent_name) is .Some(i) { i } else {
+            agents.push(UAgent { agent: agent_name.clone(), sessions: 0, runs: 0, cents: 0 })
+            agents.len() - 1
+        }
+        agents[ai].runs += 1
+        if !s.is_child { agents[ai].sessions += 1 }
+        agents[ai].cents += c
+
+        let mi: u64 = if find_umodel(models, s.model) is .Some(i) { i } else {
+            models.push(UModel { model: s.model.clone(), runs: 0, cents: 0 })
+            models.len() - 1
+        }
+        models[mi].runs += 1
+        models[mi].cents += c
+    }
+    projs.sort_by { (a: UProj, b: UProj) -> Ordering => b.cents.cmp(a.cents) }
+    agents.sort_by { (a: UAgent, b: UAgent) -> Ordering => b.cents.cmp(a.cents) }
+    models.sort_by { (a: UModel, b: UModel) -> Ordering => b.cents.cmp(a.cents) }
+
+    let pviews: Vec<hemogram.model.UsageProject> = []
+    for k in 0..std.num.min(projs.len(), 15u64) {
+        pviews.push(hemogram.model.UsageProject {
+            project: projs[k].key.clone(),
+            sessions: projs[k].sessions,
+            runs: projs[k].runs,
+            cost_usd: projs[k].cents.to_f64() / 100.0,
+            input: projs[k].input,
+            output: projs[k].output,
+            last_active: hemogram.util.local_stamp(projs[k].last_ms),
+        })
+    }
+    let aviews: Vec<hemogram.model.UsageAgent> = []
+    for k in 0..std.num.min(agents.len(), 20u64) {
+        aviews.push(hemogram.model.UsageAgent {
+            agent: agents[k].agent.clone(),
+            role: cfg.role_of(agents[k].agent),
+            sessions: agents[k].sessions,
+            runs: agents[k].runs,
+            cost_usd: agents[k].cents.to_f64() / 100.0,
+        })
+    }
+    let mviews: Vec<hemogram.model.UsageModel> = []
+    for k in 0..std.num.min(models.len(), 12u64) {
+        mviews.push(hemogram.model.UsageModel {
+            model: models[k].model.clone(),
+            runs: models[k].runs,
+            cost_usd: models[k].cents.to_f64() / 100.0,
+        })
+    }
+    let model_rows: Vec<hemogram.model.UsageModel> = []
+    for m in move mviews { model_rows.push(m) }
+    hemogram.model.UsageDoc {
+        generated_at: ctx.generated_at.clone(),
+        days,
+        since,
+        total_cost_usd: total_cents.to_f64() / 100.0,
+        sessions: total_sessions,
+        runs: total_runs,
+        projects: pviews,
+        agents: aviews,
+        models: model_rows,
+    }
+}
+
+pub struct DbStats {
+    pub bytes: u64,
+    pub used_bytes: u64,
+    pub free_bytes: u64,
+    pub free_pct: u64,
+    pub error: str,
+}
+
+pub fn empty_stats(error: str) -> DbStats {
+    DbStats { bytes: 0, used_bytes: 0, free_bytes: 0, free_pct: 0, error: error.clone() }
+}
+
+/// SQLite header fields are big-endian; offsets are fixed by the file format (100-byte header).
+pub fn sqlite_header_stats(head: [u8], file_bytes: u64) -> DbStats {
+    if head.len() < 100 { return empty_stats("file shorter than a SQLite header") }
+    let magic: str = "SQLite format 3"
+    for i in 0..magic.len() {
+        if head[i] != magic.byte(i) { return empty_stats("not a SQLite database") }
+    }
+    let ps0: u64 = head[16].to_u64() * 256u64 + head[17].to_u64()
+    let page_size: u64 = if ps0 == 1u64 { 65536u64 } else { ps0 }
+    let page_count: u64 = be32(head, 28)
+    let free_count: u64 = be32(head, 36)
+    if page_size == 0 { return empty_stats("invalid page size 0") }
+    let used_pages: u64 = if page_count > free_count { page_count - free_count } else { 0u64 }
+    let used_bytes: u64 = used_pages * page_size
+    let free_bytes: u64 = free_count * page_size
+    let total: u64 = if page_count > 0 { page_count * page_size } else { file_bytes }
+    let free_pct: u64 = if total > 0 { free_bytes * 100u64 / total } else { 0u64 }
+    DbStats { bytes: file_bytes, used_bytes, free_bytes, free_pct, error: "" }
+}
+
+priv fn be32(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() * 16_777_216u64 + b[at + 1].to_u64() * 65_536u64 + b[at + 2].to_u64() * 256u64 + b[at + 3].to_u64()
+}
+
+/// Reads the first 100 bytes and the length of a SQLite file without scanning it: the file is
+/// opened read-only, positioned at offset 0, and only the header is read.
+pub fn file_stats(path: str) -> DbStats needs { std.sys.Fs } {
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return empty_stats("not found") }
+    let res: Option<DbStats> = try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let st: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
+        let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(100)
+        let want: u64 = std.num.min(st.len, 100u64)
+        let _got: u64 = std.sys.Fs.read_at(fd, 0, want, mut head)?
+        .Some(sqlite_header_stats(head.view_of(), st.len))
+    } catch { std.sys.IoError { .. } => .None }
+    match res {
+        .Some(v) => v,
+        .None => empty_stats("cannot read header"),
+    }
+}
+
+/// Formats bytes as `N.N GB`.
+pub fn gb(n: u64) -> str {
+    let tenths: u64 = n * 10u64 / 1_073_741_824u64
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// Builds the `health` view from the loaded sources plus their on-disk size stats.
+pub fn build_health(
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    vd: hemogram.vault.VaultData,
+    cfg: hemogram.config.Config,
+    oc_stats: DbStats,
+    en_stats: DbStats,
+    ctx: Ctx,
+) -> hemogram.model.HealthDoc {
+    let oc_detail: str = if oc.ok { "schema ${oc.schema} · ${oc.sessions.len()} sessions · ${oc.todos.len()} open todos" } else { "".clone() }
+    let oc_health: hemogram.model.DbHealth = hemogram.model.DbHealth {
+        path: cfg.opencode_db.clone(),
+        exists: oc.ok || oc_stats.error.is_empty(),
+        bytes: oc_stats.bytes,
+        used_bytes: oc_stats.used_bytes,
+        free_bytes: oc_stats.free_bytes,
+        free_pct: oc_stats.free_pct,
+        detail: oc_detail,
+        error: oc.error.clone(),
+    }
+    let en_detail: str = if en.ok { "${en.memories.len()} memories (excluding session summaries)" } else { "".clone() }
+    let en_health: hemogram.model.EngramHealth = hemogram.model.EngramHealth {
+        path: cfg.engram_db.clone(),
+        exists: en.ok,
+        bytes: en_stats.bytes,
+        observations: en.observations,
+        memories: en.memories.len(),
+        review_due: en.due,
+        detail: en_detail,
+        error: en.error.clone(),
+    }
+
+    let latest_daily: str = ""
+    for n in vd.notes {
+        if n.daily && !n.date.is_empty() && n.date > latest_daily { latest_daily = n.date.clone() }
+    }
+    let vd_health: hemogram.model.VaultHealth = hemogram.model.VaultHealth {
+        path: cfg.vault.clone(),
+        exists: vd.ok,
+        notes: vd.notes.len(),
+        open_tasks: vd.tasks.len(),
+        latest_daily: latest_daily.clone(),
+        error: vd.error.clone(),
+    }
+
+    let warnings: Vec<str> = []
+    if !oc.ok { warnings.push("opencode: ${oc.error}") }
+    if !en.ok { warnings.push("engram: ${en.error}") }
+    if !vd.ok { warnings.push("vault: ${vd.error}") }
+    if oc.ok && oc_stats.free_pct >= 50u64 && oc_stats.free_bytes > 0u64 {
+        warnings.push("opencode.db is ${oc_stats.free_pct}% free pages (~${gb(oc_stats.free_bytes)} reclaimable with an offline VACUUM)")
+    }
+    if en.ok && en.due > 0u64 {
+        warnings.push("${en.due} Engram memories are due for review")
+    }
+    if vd.ok {
+        if latest_daily.is_empty() {
+            warnings.push("no daily note found under ${cfg.daily_folder}/")
+        } else if latest_daily != ctx.today {
+            warnings.push("no daily note for ${ctx.today} (latest: ${latest_daily})")
+        }
+    }
+    let status: str = if oc.ok && en.ok && vd.ok { "ok".clone() } else { "degraded".clone() }
+    hemogram.model.HealthDoc { status, opencode: oc_health, engram: en_health, vault: vd_health, warnings }
+}
+
+test "money and cents round trip" {
+    assert cents(12.34) == 1234
+    assert money(1234) == "$12.34"
+    assert money(5) == "$0.05"
+    assert money(0) == "$0.00"
+}
+
+test "sqlite_header_stats reads page counts big-endian" {
+    let h: [u8; 100] = [0u8; 100]
+    let magic: str = "SQLite format 3"
+    for i in 0..magic.len() { h[i] = magic.byte(i) }
+    h[16] = 16u8
+    h[17] = 0u8
+    h[31] = 10u8
+    h[39] = 2u8
+    let st: DbStats = sqlite_header_stats(h, 40960)
+    assert st.error == ""
+    assert st.used_bytes == 32768
+    assert st.free_bytes == 8192
+    assert st.free_pct == 20
+    assert sqlite_header_stats(h, 0).error == ""
+    let bad: [u8; 100] = [0u8; 100]
+    assert sqlite_header_stats(bad, 10).error != ""
+}
+
+priv fn test_ctx(now_ms: i64) -> Ctx {
+    Ctx.new(now_ms, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3)
+}
+
+test "build_usage aggregates cost by project, agent and model" {
+    provide { std.sys.Clock.Fixed } {
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "a", title: "One", agent: "odin", model: "m1", base: "/r/WEB_APP", directory: "/r/WEB_APP", task: "", project: "web_app", cost: 1.25, tokens_in: 10, tokens_out: 5, created_ms: 0, updated_ms: 1000, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "Two", agent: "thor", model: "m2", base: "/r/WEB_APP", directory: "/r/WEB_APP/.claude/worktrees/dev-1", task: "dev-1", project: "web_app", cost: 0.75, tokens_in: 20, tokens_out: 7, created_ms: 0, updated_ms: 2000, is_child: true, automated: false },
+                hemogram.opencode.OcSession { id: "c", title: "Old", agent: "odin", model: "m1", base: "/r/finance", directory: "/r/finance", task: "", project: "finance", cost: 9.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: -100_000_000i64, is_child: false, automated: false },
+            ],
+            todos: [],
+        }
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let doc: hemogram.model.UsageDoc = build_usage(oc, cfg, test_ctx(3000), 1)
+        assert doc.runs == 2
+        assert doc.sessions == 1
+        assert doc.total_cost_usd == 2.0
+        assert doc.projects.len() == 1
+        assert doc.projects[0].project == "web_app"
+        assert doc.projects[0].runs == 2
+        assert doc.projects[0].input == 30
+        assert doc.agents.len() == 2
+        assert doc.agents[0].agent == "odin"
+        assert doc.models.len() == 2
+    }
+}
+
+test "build_resume groups worktrees, memories and vault tasks" {
+    provide { std.sys.Clock.Fixed } {
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "a", title: "Main task", agent: "odin", model: "m1", base: "/r/WEB_APP", directory: "/r/WEB_APP", task: "", project: "web_app", cost: 1.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798012800000i64, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "Fix pagination", agent: "thor", model: "m2", base: "/r/WEB_APP", directory: "/r/WEB_APP/.claude/worktrees/task-142", task: "task-142", project: "web_app", cost: 2.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798023600000i64, is_child: false, automated: false },
+            ],
+            todos: [hemogram.opencode.OcTodo { text: "Ship it", priority: "high", project: "web_app", session_id: "b", session_title: "Fix pagination", updated_ms: 1798023600000i64 }],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData {
+            ok: true, error: "", observations: 5, due: 1,
+            memories: [
+                hemogram.engram.EngObs { id: 1, project: "web_app", kind: "decision", title: "Socket resubscribe", topic_key: "ws/retry", updated: "2026-12-23 10:00:00", review_after: "2026-12-01 00:00:00", due: true },
+            ],
+            sessions: [
+                hemogram.engram.EngSession { project: "web_app", directory: "/r/WEB_APP/.claude/worktrees/dev-999", started: "2026-12-23 09:00:00.123" },
+            ],
+        }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
+            ok: true, error: "",
+            notes: [
+                hemogram.vault.Note { rel: "Daily Notes/2026-12-23.md", title: "2026-12-23", date: "2026-12-23", daily: true, open_tasks: 1, mtime_ms: 50 },
+                hemogram.vault.Note { rel: "apps/sprint.md", title: "sprint", date: "", daily: false, open_tasks: 1, mtime_ms: 40 },
+            ],
+            tasks: [
+                hemogram.vault.VTask { text: "Walk #health", note: "Daily Notes/2026-12-23.md", date: "2026-12-23", tags: "#health" },
+                hemogram.vault.VTask { text: "Fix pagination", note: "apps/sprint.md", date: "", tags: "" },
+            ],
+        }
+        let cfg0: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let cfg: hemogram.config.Config = hemogram.config.apply_toml(move cfg0, "[projects.web_app]\nfolders = [\"apps/**\"]\nkeywords = [\"DEV-\"]\n")
+        let doc: hemogram.model.ResumeDoc = build_resume(oc, en, vd, cfg, test_ctx(1798027200000i64))
+        assert doc.sources.len() == 3
+        assert doc.daily.open == 1
+        assert doc.projects.len() == 1
+        let p: hemogram.model.ProjectResume = doc.projects[0].clone()
+        assert p.project == "web_app"
+        assert p.worktrees.len() == 3
+        assert p.worktrees[0].task == "task-142"
+        assert p.worktrees[0].cost_usd == 2.0
+        assert p.worktrees[1].task == "dev-999"
+        assert p.worktrees[1].runtime == "claude"
+        assert p.worktrees[1].engram_sessions == 1
+        assert p.worktrees[2].task == "main"
+        assert p.sessions.len() == 2
+        assert p.memories.len() == 1
+        assert p.memories[0].due
+        assert p.review_due == 1
+        assert p.open_todos == 1
+        assert p.notes.len() == 1
+        assert p.tasks.len() == 1
+        assert p.tasks[0].text == "Fix pagination"
+    }
+}
+
+/// Live clock context: local labels for display and the UTC stamp Engram compares against.
+pub fn live_ctx(filter: str, limit: u64) -> Ctx needs { std.sys.Clock } {
+    let now_ms: i64 = std.time.wall_ns() / 1_000_000i64
+    Ctx.new(now_ms, hemogram.util.utc_secs(now_ms), hemogram.util.local_date(now_ms), hemogram.util.local_stamp(now_ms), filter, limit)
+}
+
+/// Builds the `tasks` view: open vault checkboxes, optionally filtered by project and by
+/// notes dated within the last `since_days` days. Dated tasks come newest first.
+pub fn build_tasks(
+    vd: hemogram.vault.VaultData,
+    cfg: hemogram.config.Config,
+    ctx: Ctx,
+    since_days: i64,
+) -> hemogram.model.TasksDoc needs { std.sys.Clock } {
+    let filter: str = hemogram.util.lower(ctx.filter)
+    let cutoff: str = if since_days > 0 { hemogram.util.local_date(ctx.now_ms - since_days * 86_400_000i64) } else { "".clone() }
+    let dated: Vec<TaskAcc> = []
+    let undated: Vec<TaskAcc> = []
+    for t in vd.tasks {
+        let title: str = hemogram.vault.note_title(t.note)
+        if !filter.is_empty() && !hemogram.config.note_matches(cfg, filter, t.note, title) { continue }
+        if !cutoff.is_empty() {
+            if t.date.is_empty() || t.date < cutoff { continue }
+        }
+        let acc: TaskAcc = TaskAcc {
+            sort: t.date.clone(),
+            view: hemogram.model.TaskView { text: t.text.clone(), note: t.note.clone(), date: t.date.clone(), tags: t.tags.clone() },
+        }
+        if t.date.is_empty() { undated.push(acc) } else { dated.push(acc) }
+    }
+    dated.sort_by { (a: TaskAcc, b: TaskAcc) -> Ordering => b.sort.cmp(a.sort) }
+    let tasks: Vec<hemogram.model.TaskView> = []
+    for a in dated { tasks.push(a.view.clone()) }
+    for a in undated { tasks.push(a.view.clone()) }
+    let project: str = if ctx.filter.is_empty() { "".clone() } else { ctx.filter.clone() }
+    hemogram.model.TasksDoc { project, count: tasks.len(), tasks }
+}
+
+test "build_tasks filters by project, since and sorts dated first" {
+    provide { std.sys.Clock.Fixed } {
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
+            ok: true, error: "",
+            notes: [],
+            tasks: [
+                hemogram.vault.VTask { text: "Old", note: "apps/a.md", date: "2026-12-01", tags: "" },
+                hemogram.vault.VTask { text: "New", note: "apps/b.md", date: "2026-12-23", tags: "#x" },
+                hemogram.vault.VTask { text: "Undated", note: "apps/c.md", date: "", tags: "" },
+                hemogram.vault.VTask { text: "Other project", note: "finance/d.md", date: "2026-12-23", tags: "" },
+            ],
+        }
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: Ctx = Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3)
+        let all: hemogram.model.TasksDoc = build_tasks(vd, cfg, ctx, 0)
+        assert all.count == 4
+        assert all.tasks[0].text == "New"
+        let web: hemogram.model.TasksDoc = build_tasks(vd, cfg, Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "apps", 3), 10)
+        assert web.count == 1
+        assert web.tasks[0].text == "New"
+        let web_all: hemogram.model.TasksDoc = build_tasks(vd, cfg, Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "apps", 3), 0)
+        assert web_all.count == 3
+        assert web_all.tasks[2].text == "Undated"
+    }
+}
