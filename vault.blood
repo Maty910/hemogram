@@ -1,0 +1,196 @@
+/// Read-only adapter for an Obsidian vault: markdown notes, daily notes and open checkboxes.
+/// Hidden folders (`.obsidian`, `.trash`, `.git`), non-markdown files and Hex voice
+/// transcripts (`*.transcript.md`) are skipped. The vault is never modified.
+namespace hemogram.vault
+
+pub struct Note {
+    pub rel: str,
+    pub title: str,
+    pub date: str,
+    pub daily: bool,
+    pub open_tasks: u64,
+    pub mtime_ms: i64,
+}
+
+pub struct VTask {
+    pub text: str,
+    pub note: str,
+    pub date: str,
+    pub tags: str,
+}
+
+pub struct VaultData {
+    pub ok: bool,
+    pub error: str,
+    pub notes: Vec<Note>,
+    pub tasks: Vec<VTask>,
+}
+
+pub struct Parsed {
+    pub note: Note,
+    pub tasks: Vec<VTask>,
+}
+
+/// Title of a note: the file name without `.md`.
+pub fn note_title(rel: str) -> str {
+    let name: str = hemogram.util.basename(rel)
+    if name.ends_with(".md") { name[0..name.len() - 3].clone() } else { name.clone() }
+}
+
+/// True when `rel` lives under the configured daily-notes folder.
+pub fn is_daily(rel: str, daily_folder: str) -> bool {
+    if rel.starts_with("${daily_folder}/") { return true }
+    rel.contains("/${daily_folder}/")
+}
+
+/// Extracts the task text of a markdown checkbox line (`- [ ] do it`), if it is open.
+pub fn checkbox_text(line: str) -> Option<str> {
+    let t: str = std.text.trim_start(line)
+    if t.len() < 6 { return .None }
+    let open: bool = t.starts_with("- [ ] ") || t.starts_with("* [ ] ") || t.starts_with("+ [ ] ")
+    if !open { return .None }
+    .Some(std.text.trim(t[6..].clone()))
+}
+
+/// Collects `#hashtags` in a task line, normalized to lowercase `#tag` tokens joined by spaces.
+pub fn hashtags(text: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b: u8 = text.byte(i)
+        let prev_space: bool = i == 0 || text.byte(i - 1) == 32u8 || text.byte(i - 1) == 9u8
+        if b == 35u8 && prev_space {
+            let start: u64 = i + 1
+            let j: u64 = start
+            while j < text.len() && is_tag_byte(text.byte(j)) { j += 1 }
+            if j > start {
+                if out.len() > 0 { out.push(" ") }
+                out.push("#")
+                let raw: str = text[start..j].clone()
+                out.push(hemogram.util.lower(raw))
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn is_tag_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8 || b == 47u8
+}
+
+/// Parses one markdown note into its metadata and open tasks. Pure and unit-tested.
+pub fn parse_note(rel: str, text: str, mtime_ms: i64, daily_folder: str) -> Parsed {
+    let title: str = note_title(rel)
+    let name: str = hemogram.util.basename(rel)
+    let date: str = hemogram.util.date_from_name(name)
+    let daily: bool = is_daily(rel, daily_folder)
+    let tasks: Vec<VTask> = []
+    let open: u64 = 0
+    for line in text.lines() {
+        if checkbox_text(line) is .Some(t) {
+            let tags: str = hashtags(t)
+            tasks.push(VTask { text: t, note: rel.clone(), date: date.clone(), tags })
+            open += 1
+        }
+    }
+    let note: Note = Note {
+        rel: rel.clone(),
+        title,
+        date,
+        daily,
+        open_tasks: open,
+        mtime_ms,
+    }
+    Parsed { note, tasks }
+}
+
+struct RelFile {
+    rel: str,
+    mtime_ms: i64,
+}
+
+priv fn walk(base: str, rel: str) -> Vec<RelFile> needs { std.sys.Fs } {
+    let here: str = if rel.is_empty() { base.clone() } else { "${base}/${rel}" }
+    let listing: Option<Vec<std.sys.DirEntry>> = (try std.sys.Fs.list(here)).ok()
+    let out: Vec<RelFile> = []
+    if listing is .Some(entries) {
+        for e in entries {
+            let child_rel: str = if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }
+            if e.kind == std.sys.FileKind.Dir {
+                if e.name.starts_with(".") { continue }
+                if e.name == "node_modules" { continue }
+                let sub: Vec<RelFile> = walk(base, child_rel)
+                for f in move sub { out.push(f) }
+            } else if e.kind == std.sys.FileKind.File {
+                if !e.name.ends_with(".md") { continue }
+                if e.name.ends_with(".transcript.md") { continue }
+                let path: str = "${base}/${child_rel}"
+                let mtime_ms: i64 = try {
+                    let st = std.sys.Fs.lstat(path)?
+                    st.modified.ns / 1_000_000i64
+                } catch { std.sys.IoError { .. } => 0i64 }
+                out.push(RelFile { rel: child_rel, mtime_ms })
+            }
+        }
+    }
+    out
+}
+
+fn failed(msg: str) -> VaultData {
+    VaultData { ok: false, error: msg.clone(), notes: [], tasks: [] }
+}
+
+/// Scans the configured Obsidian vault. Missing or unset vaults return `ok: false`.
+pub fn load(cfg: hemogram.config.Config) -> VaultData needs { std.sys.Fs } {
+    if cfg.vault.is_empty() { return failed("no vault configured") }
+    let exists: bool = try { std.sys.Fs.exists(cfg.vault)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return failed("not found: ${cfg.vault}") }
+    let files: Vec<RelFile> = walk(cfg.vault, "")
+    let notes: Vec<Note> = []
+    let tasks: Vec<VTask> = []
+    for f in files {
+        let path: str = "${cfg.vault}/${f.rel}"
+        let text: Option<str> = (try std.sys.Fs.read_text(path)).ok()
+        if text is .Some(t) {
+            let parsed: Parsed = parse_note(f.rel, t, f.mtime_ms, cfg.daily_folder)
+            for task in move parsed.tasks { tasks.push(task) }
+            notes.push(parsed.note)
+        }
+    }
+    VaultData { ok: true, error: "", notes, tasks }
+}
+
+test "checkbox lines and hashtags" {
+    assert (checkbox_text("- [ ] Ship release #release") ?? "") == "Ship release #release"
+    assert (checkbox_text("  * [ ] Nested") ?? "") == "Nested"
+    assert checkbox_text("- [x] Done").is_none()
+    assert checkbox_text("plain text").is_none()
+    assert hashtags("- [ ] Ship #Release -> wait #hemogram/core") == "#release #hemogram/core"
+    assert hashtags("no tags") == ""
+}
+
+test "parse_note finds title, date, daily flag and open tasks" {
+    let text: str = "# Journal\n\n- [ ] Walk #health\n- [x] Done\n- [ ] Write #docs #he\n"
+    let parsed: Parsed = parse_note("Daily Notes/Diciembre/2026/2026-12-23.md", text, 1000, "Daily Notes")
+    assert parsed.note.title == "2026-12-23"
+    assert parsed.note.date == "2026-12-23"
+    assert parsed.note.daily
+    assert parsed.note.open_tasks == 2
+    assert parsed.tasks.len() == 2
+    assert parsed.tasks[0].text == "Walk #health"
+    assert parsed.tasks[0].tags == "#health"
+    assert parsed.tasks[1].tags == "#docs #he"
+    assert parsed.tasks[0].note == "Daily Notes/Diciembre/2026/2026-12-23.md"
+}
+
+test "non daily notes and transcripts skip" {
+    let parsed: Parsed = parse_note("notes/other.md", "- [ ] Apply", 0, "Daily Notes")
+    assert !parsed.note.daily
+    assert parsed.note.date == ""
+    assert is_daily("Daily Notes/2026-12-23.md", "Daily Notes")
+    assert is_daily("x/Daily Notes/2026-12-23.md", "Daily Notes")
+    assert !is_daily("Daily Notes-old/x.md", "Daily Notes")
+}
