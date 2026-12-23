@@ -1,0 +1,105 @@
+/// Read-only adapter for the Engram memory store (`engram.db`): durable observations,
+/// their review schedule, and the directories where Engram recorded agent sessions.
+namespace hemogram.engram
+
+pub struct EngObs {
+    pub id: i64,
+    pub project: str,
+    pub kind: str,
+    pub title: str,
+    pub topic_key: str,
+    pub updated: str,
+    pub review_after: str,
+    pub due: bool,
+}
+
+pub struct EngSession {
+    pub project: str,
+    pub directory: str,
+    pub started: str,
+}
+
+pub struct EngData {
+    pub ok: bool,
+    pub error: str,
+    pub observations: u64,
+    pub memories: Vec<EngObs>,
+    pub sessions: Vec<EngSession>,
+    pub due: u64,
+}
+
+priv fn cell(r: bsqlite.RowSet, row: u64, col: u64) -> Option<bsqlite.OwnedVal> {
+    let .Some(line) = r.get(row) else { return .None }
+    line.vals.get_cloned(col)
+}
+
+priv fn text(r: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match cell(r, row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_str(v) ?? "",
+        .None => "",
+    }
+}
+
+priv fn int(r: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match cell(r, row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_i64(v) ?? 0,
+        .None => 0,
+    }
+}
+
+fn failed(msg: str) -> EngData {
+    EngData { ok: false, error: msg.clone(), observations: 0, memories: [], sessions: [], due: 0 }
+}
+
+/// Loads memories (observations except auto-generated session summaries) newest first, the
+/// count of review-due memories, and Engram's recorded worktree session directories.
+/// `now_utc` is `YYYY-MM-DD HH:MM:SS` in UTC, matching Engram's timestamp text.
+pub fn load(cfg: hemogram.config.Config, now_utc: str) -> EngData needs { std.sys.Fs } {
+    let exists: bool = try { std.sys.Fs.exists(cfg.engram_db)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return failed("not found: ${cfg.engram_db}") }
+    let db: bsqlite.Database = try { bsqlite.Database.open(cfg.engram_db)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    defer bsqlite.Database.close(move db)
+
+    let total: bsqlite.RowSet = try { db.query("SELECT count(*) FROM observations WHERE deleted_at IS NULL")? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    let observations: i64 = int(total, 0, 0)
+
+    let sql: str = "SELECT id, project, type, title, IFNULL(topic_key, ''), updated_at, IFNULL(review_after, '') FROM observations WHERE deleted_at IS NULL AND type <> 'session_summary' ORDER BY updated_at DESC"
+    let rows: bsqlite.RowSet = try { db.query(sql)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    let memories: Vec<EngObs> = []
+    let due: u64 = 0
+    for i in 0..rows.len() {
+        let review_after: str = text(rows, i, 6)
+        let is_due: bool = !review_after.is_empty() && review_after < now_utc
+        if is_due { due += 1 }
+        memories.push(EngObs {
+            id: int(rows, i, 0),
+            project: text(rows, i, 1),
+            kind: text(rows, i, 2),
+            title: text(rows, i, 3),
+            topic_key: text(rows, i, 4),
+            updated: text(rows, i, 5),
+            review_after,
+            due: is_due,
+        })
+    }
+
+    let session_sql: str = "SELECT project, directory, started_at FROM sessions WHERE directory LIKE '%/.claude/worktrees/%' OR directory LIKE '%/opencode/worktree/%'"
+    let session_rows: bsqlite.RowSet = try { db.query(session_sql)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    let sessions: Vec<EngSession> = []
+    for i in 0..session_rows.len() {
+        sessions.push(EngSession {
+            project: text(session_rows, i, 0),
+            directory: text(session_rows, i, 1),
+            started: text(session_rows, i, 2),
+        })
+    }
+    EngData { ok: true, error: "", observations: observations.to_u64(), memories, sessions, due }
+}
