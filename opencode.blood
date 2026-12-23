@@ -1,0 +1,162 @@
+/// Read-only adapter for the OpenCode local database (`opencode.db`, schema `session_v2`).
+/// Hemogram never writes to this database and never selects credential tables.
+namespace hemogram.opencode
+
+@derive(std.Json)
+priv struct ModelRef {
+    id: str,
+}
+
+pub struct OcSession {
+    pub id: str,
+    pub title: str,
+    pub agent: str,
+    pub model: str,
+    pub base: str,
+    pub directory: str,
+    pub task: str,
+    pub project: str,
+    pub cost: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    pub is_child: bool,
+    pub automated: bool,
+}
+
+pub struct OcTodo {
+    pub text: str,
+    pub priority: str,
+    pub project: str,
+    pub session_id: str,
+    pub session_title: str,
+    pub updated_ms: i64,
+}
+
+pub struct OcData {
+    pub ok: bool,
+    pub error: str,
+    pub schema: str,
+    pub sessions: Vec<OcSession>,
+    pub todos: Vec<OcTodo>,
+}
+
+/// Extracts the model id from OpenCode's JSON model column (`{"id":"gpt-5.5",...}`).
+pub fn parse_model(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    let m: Option<ModelRef> = (try std.json.decode<ModelRef>(raw)).ok()
+    match m {
+        .Some(v) => v.id.clone(),
+        .None => "",
+    }
+}
+
+priv fn cell(r: bsqlite.RowSet, row: u64, col: u64) -> Option<bsqlite.OwnedVal> {
+    let .Some(line) = r.get(row) else { return .None }
+    line.vals.get_cloned(col)
+}
+
+priv fn text(r: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match cell(r, row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_str(v) ?? "",
+        .None => "",
+    }
+}
+
+priv fn int(r: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match cell(r, row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_i64(v) ?? 0,
+        .None => 0,
+    }
+}
+
+priv fn real(r: bsqlite.RowSet, row: u64, col: u64) -> f64 {
+    match cell(r, row, col) {
+        .Some(v) => {
+            if bsqlite.OwnedVal.as_f64(v) is .Some(f) { return f }
+            let as_int: i64 = bsqlite.OwnedVal.as_i64(v) ?? 0i64
+            as_int.to_f64()
+        },
+        .None => 0.0,
+    }
+}
+
+fn failed(msg: str) -> OcData {
+    OcData { ok: false, error: msg.clone(), schema: "", sessions: [], todos: [] }
+}
+
+/// Loads every session and every open todo from the OpenCode database. Missing files and
+/// engine errors are returned as data (`ok: false`) so other sources still render.
+pub fn load(cfg: hemogram.config.Config) -> OcData needs { std.sys.Fs } {
+    let exists: bool = try { std.sys.Fs.exists(cfg.opencode_db)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return failed("not found: ${cfg.opencode_db}") }
+    let db: bsqlite.Database = try { bsqlite.Database.open(cfg.opencode_db)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    defer bsqlite.Database.close(move db)
+
+    let schema_rows: bsqlite.RowSet = try { db.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session_v2','project','todo','worktree')")? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    let has_sessions: bool = false
+    for i in 0..schema_rows.len() {
+        if text(schema_rows, i, 0) == "session_v2" { has_sessions = true }
+    }
+    if !has_sessions { return failed("unsupported schema: table session_v2 not found") }
+
+    let sql: str = "SELECT s.id, s.title, s.agent, s.model, s.cost, s.tokens_input, s.tokens_output, s.time_created, s.time_updated, (s.parent_id IS NOT NULL), s.directory, IFNULL(p.worktree, '') FROM session_v2 s LEFT JOIN project p ON p.id = s.project_id"
+    let rows: bsqlite.RowSet = try { db.query(sql)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    let sessions: Vec<OcSession> = []
+    for i in 0..rows.len() {
+        let directory: str = text(rows, i, 10)
+        let project_base: str = text(rows, i, 11)
+        let (base, task) = hemogram.util.split_worktree(directory, project_base)
+        let title: str = text(rows, i, 1)
+        sessions.push(OcSession {
+            id: text(rows, i, 0),
+            title,
+            agent: text(rows, i, 2),
+            model: parse_model(text(rows, i, 3)),
+            project: hemogram.util.project_key(base),
+            base,
+            directory: directory.clone(),
+            task,
+            cost: real(rows, i, 4),
+            tokens_in: int(rows, i, 5).to_u64(),
+            tokens_out: int(rows, i, 6).to_u64(),
+            created_ms: int(rows, i, 7),
+            updated_ms: int(rows, i, 8),
+            is_child: int(rows, i, 9) != 0,
+            automated: title.starts_with("[AUTOMATION]"),
+        })
+    }
+
+    let todo_sql: str = "SELECT t.content, t.priority, t.session_id, t.time_updated, IFNULL(s.title, ''), IFNULL(s.directory, ''), IFNULL(p.worktree, '') FROM todo t LEFT JOIN session_v2 s ON s.id = t.session_id LEFT JOIN project p ON p.id = s.project_id WHERE t.status NOT IN ('completed','cancelled')"
+    let todos: Vec<OcTodo> = []
+    let todo_rows: bsqlite.RowSet = try { db.query(todo_sql)? } catch {
+        e => return failed(bsqlite.error_text(e))
+    }
+    for i in 0..todo_rows.len() {
+        let directory: str = text(todo_rows, i, 5)
+        let project_base: str = text(todo_rows, i, 6)
+        let (base, _task) = hemogram.util.split_worktree(directory, project_base)
+        todos.push(OcTodo {
+            text: text(todo_rows, i, 0),
+            priority: text(todo_rows, i, 1),
+            session_id: text(todo_rows, i, 2),
+            updated_ms: int(todo_rows, i, 3),
+            session_title: text(todo_rows, i, 4),
+            project: hemogram.util.project_key(base),
+        })
+    }
+    OcData { ok: true, error: "", schema: "session_v2", sessions, todos }
+}
+
+test "parse_model reads the id from a model column" {
+    assert parse_model(r#"{"id":"gpt-5.5","providerID":"openai","variant":"default"}"#) == "gpt-5.5"
+    assert parse_model("not json") == ""
+    assert parse_model("") == ""
+}
