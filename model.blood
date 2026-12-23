@@ -1,0 +1,208 @@
+/// JSON-facing views returned by the CLI (`--json`) and by the MCP tools.
+namespace hemogram.model
+
+@derive(std.Json)
+pub struct SourceView {
+    pub name: str,
+    pub ok: bool,
+    pub detail: str,
+}
+
+@derive(std.Json)
+pub struct TaskView {
+    pub text: str,
+    pub note: str,
+    pub date: str,
+    pub tags: str,
+}
+
+@derive(std.Json)
+pub struct NoteView {
+    pub note: str,
+    pub title: str,
+    pub date: str,
+    pub open_tasks: u64,
+}
+
+@derive(std.Json)
+pub struct SessionView {
+    pub id: str,
+    pub title: str,
+    pub agent: str,
+    pub model: str,
+    pub updated: str,
+    pub worktree: str,
+    pub cost_usd: f64,
+}
+
+@derive(std.Json)
+pub struct WorktreeView {
+    pub project: str,
+    pub task: str,
+    pub path: str,
+    pub runtime: str,
+    pub sessions: u64,
+    pub engram_sessions: u64,
+    pub last_active: str,
+    pub last_active_ms: i64,
+    pub agent: str,
+    pub title: str,
+    pub cost_usd: f64,
+}
+
+@derive(std.Json)
+pub struct MemoryView {
+    pub id: i64,
+    pub kind: str,
+    pub title: str,
+    pub topic_key: str,
+    pub updated: str,
+    pub due: bool,
+}
+
+@derive(std.Json)
+pub struct ProjectResume {
+    pub project: str,
+    pub base: str,
+    pub worktrees: Vec<WorktreeView>,
+    pub sessions: Vec<SessionView>,
+    pub memories: Vec<MemoryView>,
+    pub review_due: u64,
+    pub open_todos: u64,
+    pub todos: Vec<TaskView>,
+    pub notes: Vec<NoteView>,
+    pub tasks: Vec<TaskView>,
+}
+
+@derive(std.Json)
+pub struct DailyView {
+    pub date: str,
+    pub note: str,
+    pub open: u64,
+    pub tasks: Vec<TaskView>,
+}
+
+@derive(std.Json)
+pub struct ResumeDoc {
+    pub generated_at: str,
+    pub today: str,
+    pub sources: Vec<SourceView>,
+    pub daily: DailyView,
+    pub projects: Vec<ProjectResume>,
+}
+
+@derive(std.Json)
+pub struct UsageProject {
+    pub project: str,
+    pub sessions: u64,
+    pub runs: u64,
+    pub cost_usd: f64,
+    pub input: u64,
+    pub output: u64,
+    pub last_active: str,
+}
+
+@derive(std.Json)
+pub struct UsageAgent {
+    pub agent: str,
+    pub role: str,
+    pub sessions: u64,
+    pub runs: u64,
+    pub cost_usd: f64,
+}
+
+@derive(std.Json)
+pub struct UsageModel {
+    pub model: str,
+    pub runs: u64,
+    pub cost_usd: f64,
+}
+
+@derive(std.Json)
+pub struct UsageDoc {
+    pub generated_at: str,
+    pub days: i64,
+    pub since: str,
+    pub total_cost_usd: f64,
+    pub sessions: u64,
+    pub runs: u64,
+    pub projects: Vec<UsageProject>,
+    pub agents: Vec<UsageAgent>,
+    pub models: Vec<UsageModel>,
+}
+
+@derive(std.Json)
+pub struct DbHealth {
+    pub path: str,
+    pub exists: bool,
+    pub bytes: u64,
+    pub used_bytes: u64,
+    pub free_bytes: u64,
+    pub free_pct: u64,
+    pub detail: str,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct EngramHealth {
+    pub path: str,
+    pub exists: bool,
+    pub bytes: u64,
+    pub observations: u64,
+    pub memories: u64,
+    pub review_due: u64,
+    pub detail: str,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct VaultHealth {
+    pub path: str,
+    pub exists: bool,
+    pub notes: u64,
+    pub open_tasks: u64,
+    pub latest_daily: str,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct HealthDoc {
+    pub status: str,
+    pub opencode: DbHealth,
+    pub engram: EngramHealth,
+    pub vault: VaultHealth,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct TasksDoc {
+    pub project: str,
+    pub count: u64,
+    pub tasks: Vec<TaskView>,
+}
+
+test "resume view encodes to JSON with nested lists" {
+    let doc = ResumeDoc {
+        generated_at: "2026-12-23 15:40",
+        today: "2026-12-23",
+        sources: [SourceView { name: "opencode", ok: true, detail: "ok" }],
+        daily: DailyView { date: "2026-12-23", note: "Daily Notes/2026-12-23.md", open: 1, tasks: [TaskView { text: "ship", note: "n", date: "2026-12-23", tags: "#hemogram" }] },
+        projects: [ProjectResume {
+            project: "finance",
+            base: "/home/u/dev/finance",
+            worktrees: [WorktreeView { project: "finance", task: "main", path: "/home/u/dev/finance", runtime: "opencode", sessions: 3, engram_sessions: 1, last_active: "2026-12-23 15:00", last_active_ms: 1000, agent: "odin", title: "ledger", cost_usd: 1.25 }],
+            sessions: [SessionView { id: "s1", title: "ledger", agent: "odin", model: "gpt", updated: "2026-12-23 15:00", worktree: "main", cost_usd: 1.25 }],
+            memories: [MemoryView { id: 7, kind: "decision", title: "Use SQLite", topic_key: "db", updated: "2026-12-23 14:00", due: false }],
+            review_due: 0,
+            open_todos: 1,
+            todos: [TaskView { text: "t", note: "s1", date: "", tags: "" }],
+            notes: [NoteView { note: "n.md", title: "n", date: "2026-12-23", open_tasks: 1 }],
+            tasks: [],
+        }],
+    }
+    let json: str = std.json.encode(doc)
+    assert json.contains("\"project\":\"finance\"")
+    assert json.contains("\"worktrees\":[{")
+    assert json.contains("\"cost_usd\":1.25")
+    assert json.contains("\"text\":\"ship\"")
+}
