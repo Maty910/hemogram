@@ -1,0 +1,235 @@
+/// Small, pure helpers shared by every Hemogram source and renderer.
+namespace hemogram.util
+
+/// Last non-empty path component (`/a/b/` -> `b`).
+pub fn basename(path: str) -> str {
+    let s: str = path.clone()
+    loop {
+        if s.len() > 1 && s.ends_with("/") {
+            s = s[0..s.len() - 1].clone()
+            continue
+        }
+        break
+    }
+    let pos: Option<u64> = (try std.text.rfind(s, "/")).ok()
+    if pos is .Some(i) {
+        if i == 0 { return "/".clone() }
+        return s[i + 1..].clone()
+    }
+    s.clone()
+}
+
+/// ASCII lowercase copy of `s`.
+pub fn lower(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+/// Canonical Hemogram project key: the lowercase basename of the repository root.
+/// A bare filesystem root or an empty path becomes `(root)` so it can still be grouped.
+pub fn project_key(base: str) -> str {
+    let name: str = lower(basename(base))
+    if name.is_empty() || name == "/" || name == "." {
+        return "(root)"
+    }
+    name
+}
+
+/// Splits a session directory into `(base repository, task slug)`.
+/// Worktrees created by Claude live at `<repo>/.claude/worktrees/<slug>`; worktrees created
+/// by OpenCode live under `.../opencode/worktree/<hash>/<slug>` and fall back to the project's
+/// base repository. Everything else is the main checkout (`task` empty).
+pub fn split_worktree(directory: str, project_base: str) -> (str, str) {
+    let marker: str = "/.claude/worktrees/"
+    let at: Option<u64> = (try std.text.find(directory, marker)).ok()
+    if at is .Some(i) {
+        return (directory[0..i].clone(), basename(directory))
+    }
+    let oc_marker: str = "/opencode/worktree/"
+    let oc_at: Option<u64> = (try std.text.find(directory, oc_marker)).ok()
+    if oc_at is .Some(_) {
+        let base: str = if project_base.is_empty() { directory.clone() } else { project_base.clone() }
+        return (base, basename(directory))
+    }
+    let base: str = if directory.is_empty() || directory == "/" {
+        if project_base.is_empty() { directory.clone() } else { project_base.clone() }
+    } else {
+        directory.clone()
+    }
+    (base, "")
+}
+
+/// Truncates `s` to at most `max` bytes, appending an ellipsis when it was cut. `max` must be
+/// at least 4. Cuts on an ASCII boundary; non-ASCII text keeps whole code points.
+pub fn shorten(s: str, max: u64) -> str {
+    if max < 4 { return "" }
+    if s.len() <= max { return s.clone() }
+    let end: u64 = s.floor_char_boundary(max - 3)
+    let out: str = s[0..end].clone()
+    out.push("...")
+    out
+}
+
+/// Replaces newlines and tabs with single spaces, collapsing nothing else.
+pub fn one_line(s: str) -> str {
+    let out: str = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 10u8 || b == 13u8 || b == 9u8 {
+            if i > start { out.push(s[start..i]) }
+            out.push(" ")
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+/// Escapes `s` as the inside of a JSON string (no surrounding quotes).
+pub fn json_escape(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        match b {
+            34u8 => out.push_bytes(b"\\\""),
+            92u8 => out.push_bytes(b"\\\\"),
+            10u8 => out.push_bytes(b"\\n"),
+            13u8 => out.push_bytes(b"\\r"),
+            9u8 => out.push_bytes(b"\\t"),
+            _ => {
+                if b < 32u8 {
+                    out.push_bytes(b"\\u00")
+                    out.push_byte(hex_digit(b >> 4u8))
+                    out.push_byte(hex_digit(b & 15u8))
+                } else {
+                    out.push_byte(b)
+                }
+            }
+        }
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+/// UTC timestamp with seconds (`YYYY-MM-DD HH:MM:SS`), matching Engram's text stamps.
+pub fn utc_secs(ms: i64) -> str {
+    let ts = std.time.Timestamp { ns: ms * 1_000_000i64 }
+    let dt = std.time.utc(ts)
+    let out: str = std.time.format_date(dt.date)
+    out.push(" ")
+    out.push(std.time.format_time(dt.time))
+    out
+}
+
+/// Local calendar date `YYYY-MM-DD` of epoch milliseconds, using the machine's time zone.
+pub fn local_date(ms: i64) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ms * 1_000_000i64 }
+    let dt: std.time.DateTime = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    std.time.format_date(dt.date)
+}
+
+/// Local `YYYY-MM-DD HH:MM` of epoch milliseconds.
+pub fn local_stamp(ms: i64) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ms * 1_000_000i64 }
+    let dt: std.time.DateTime = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let out: str = std.time.format_date(dt.date)
+    out.push(" ")
+    let hms: str = std.time.format_time(dt.time)
+    out.push(hms[0..5].clone())
+    out
+}
+
+/// Human "time ago" label: `now`, `12m`, `3h`, `2d`, or a date for anything over 30 days.
+pub fn ago(now_ms: i64, then_ms: i64) -> str needs { std.sys.Clock } {
+    if then_ms <= 0 { return "never" }
+    let diff: i64 = now_ms - then_ms
+    if diff < 0 { return "now" }
+    let minutes: i64 = diff / 60_000i64
+    if minutes < 1 { return "now" }
+    if minutes < 60 { return "${minutes}m" }
+    let hours: i64 = minutes / 60i64
+    if hours < 24 { return "${hours}h" }
+    let days: i64 = hours / 24i64
+    if days <= 30 { return "${days}d" }
+    local_date(then_ms).clone()
+}
+
+/// Parses an Engram UTC timestamp (`YYYY-MM-DD HH:MM:SS[.frac]`) into epoch milliseconds.
+pub fn parse_utc_ms(s: str) -> i64 {
+    if s.len() < 19 { return 0 }
+    let date: str = s[0..10].clone()
+    let parsed: Option<std.time.Date> = (try std.time.parse_date(date)).ok()
+    if parsed is .None { return 0 }
+    let d: std.time.Date = parsed ?? std.time.Date { year: 1970, month: 1, day: 1 }
+    let hh: i64 = (s.byte(11) - 48u8).to_i64() * 10i64 + (s.byte(12) - 48u8).to_i64()
+    let mm: i64 = (s.byte(14) - 48u8).to_i64() * 10i64 + (s.byte(15) - 48u8).to_i64()
+    let ss: i64 = (s.byte(17) - 48u8).to_i64() * 10i64 + (s.byte(18) - 48u8).to_i64()
+    std.time.days_from_civil(d) * 86_400_000i64 + (hh * 3600i64 + mm * 60i64 + ss) * 1000i64
+}
+
+/// `YYYY-MM-DD HH:MM` prefix of an Engram timestamp.
+pub fn stamp_minute(s: str) -> str {
+    if s.len() >= 16 { s[0..16].clone() } else { s.clone() }
+}
+
+/// True when a note file name carries an ISO date (`2026-12-23.md`). Checks raw bytes before
+/// slicing so non-ASCII file names can never split a UTF-8 code point.
+pub fn date_from_name(name: str) -> str {
+    if name.len() < 10 { return "" }
+    for i in 0..10 {
+        let b: u8 = name.byte(i)
+        if i == 4 || i == 7 {
+            if b != 45u8 { return "" }
+        } else if !is_digit(b) {
+            return ""
+        }
+    }
+    name[0..10].clone()
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+test "basename handles trailing slashes" {
+    assert basename("/a/b/c/") == "c"
+    assert basename("/") == "/"
+    assert basename("plain") == "plain"
+}
+
+test "project_key lowercases the basename" {
+    assert project_key("/home/u/dev/workspace/WEB_APP") == "web_app"
+    assert project_key("/home/u/Documents/MyVault") == "myvault"
+    assert project_key("/") == "(root)"
+}
+
+test "split_worktree separates claude and opencode worktrees" {
+    let (b1, t1) = split_worktree("/repo/WEB_APP/.claude/worktrees/task-142-fix-pagination", "/repo/WEB_APP")
+    assert b1 == "/repo/WEB_APP"
+    assert t1 == "task-142-fix-pagination"
+    let (b2, t2) = split_worktree("/home/u/.local/share/opencode/worktree/abc/cosmic-orchid", "/repo/WEB_APP")
+    assert b2 == "/repo/WEB_APP"
+    assert t2 == "cosmic-orchid"
+    let (b3, t3) = split_worktree("/repo/finance", "/repo/finance")
+    assert b3 == "/repo/finance"
+    assert t3 == ""
+}
+
+test "shorten cuts on a boundary" {
+    assert shorten("abcdefgh", 6) == "abc..."
+    assert shorten("abc", 6) == "abc"
+}
+
+test "json_escape handles quotes and newlines" {
+    assert json_escape("a\"b\nc") == r#"a\"b\nc"#
+}
+
+test "date helpers" {
+    assert date_from_name("2026-12-23.md") == "2026-12-23"
+    assert date_from_name("notes.md") == ""
+}
