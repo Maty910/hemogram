@@ -1,0 +1,238 @@
+/// Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0).
+/// Framing and tool glue live here; every answer comes from the same read-only core as the CLI.
+namespace hemogram.mcp
+
+const PROTOCOL_VERSION: str = "2024-11-05"
+
+pub const VERSION: str = "0.1.0"
+
+@derive(std.Json)
+struct ToolArgs {
+    project: Option<str> = .None,
+    limit: Option<i64> = .None,
+    days: Option<i64> = .None,
+    since: Option<i64> = .None,
+}
+
+@derive(std.Json)
+struct CallParams {
+    name: str,
+    arguments: Option<ToolArgs> = .None,
+}
+
+/// Static tool catalog advertised by `tools/list` (JSON Schema inputs).
+pub const TOOLS: str = r#"{"tools":[{"name":"hemogram_resume","description":"Where work stands: latest Obsidian daily note with open journal tasks, then per project its worktrees (OpenCode and Claude sessions), recent top-level sessions, Engram memories, OpenCode open todos, project notes and open vault tasks. Read-only. Use it to resume a task or before creating a worktree.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring, e.g. web_app, finance."},"limit":{"type":"integer","description":"Sessions, memories, todos, notes and tasks shown per project (default 3, max 20)."}},"additionalProperties":false}},{"name":"hemogram_usage","description":"Cost, tokens and runs recorded by OpenCode per project, per agent (with its configured role) and per model over the last N days. Read-only.","inputSchema":{"type":"object","properties":{"days":{"type":"integer","description":"Window in days (default 30, 0 = all time)."}},"additionalProperties":false}},{"name":"hemogram_tasks","description":"Open markdown checkboxes from the Obsidian vault, newest dated notes first, optionally filtered by project and by notes from the last N days. Read-only.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Project key or substring matched against note paths, titles and configured folders/keywords."},"since":{"type":"integer","description":"Only tasks in notes dated within the last N days."}},"additionalProperties":false}},{"name":"hemogram_health","description":"Source health: OpenCode database size and free pages, Engram store size and review-due count, vault notes and latest daily note, plus warnings. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]}"#
+
+pub struct Mcp {
+    pub version: str,
+    /// Tool result prepared by `serve` before the pure JSON-RPC handler runs. The handler
+    /// trait is pure; file and clock access happen in `run_tool`, outside the trait.
+    pub precomputed: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct Envelope {
+    method: Option<str> = .None,
+    params: Option<CallParams> = .None,
+}
+
+/// Runs a `tools/call` tool eagerly with host services and returns its encoded result payload.
+/// Non-tool messages (initialize, tools/list, ping, notifications) return `.None`.
+pub fn precompute(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let env: Option<Envelope> = (try std.json.decode<Envelope>(line)).ok()
+    if env is .Some(e) {
+        if (e.method ?? "") == "tools/call" && e.params is .Some(p) {
+            let reply: Reply = run_tool(p)
+            return .Some(tool_result_json(reply.text, reply.is_error))
+        }
+    }
+    .None
+}
+
+/// Wraps tool text as an MCP `tools/call` result payload (single text content block).
+pub fn tool_result_json(text: str, is_error: bool) -> str {
+    let out: str = "{\"content\":[{\"type\":\"text\",\"text\":\""
+    out.push(hemogram.util.json_escape(text))
+    out.push("\"}]")
+    if is_error { out.push(",\"isError\":true") }
+    out.push("}")
+    out
+}
+
+struct Reply {
+    text: str,
+    is_error: bool,
+}
+
+fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let args: ToolArgs = params.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None }
+    let project: str = args.project ?? ""
+    let cfg: hemogram.config.Config = hemogram.config.load_config()
+
+    if params.name == "hemogram_resume" {
+        let limit: u64 = clamp_limit(args.limit)
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(project, limit)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+        let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+        let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+        let doc: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
+        if !project.is_empty() && doc.projects.len() == 0 {
+            return Reply { text: "No project matches '${project}'. Try hemogram_health to see which sources are available.", is_error: false }
+        }
+        return Reply { text: hemogram.render.render_resume(doc, cfg, ctx.now_ms), is_error: false }
+    }
+    if params.name == "hemogram_usage" {
+        let days: i64 = args.days ?? 30i64
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+        if !oc.ok { return Reply { text: "opencode is unavailable: ${oc.error}", is_error: true } }
+        let doc: hemogram.model.UsageDoc = hemogram.core.build_usage(oc, cfg, ctx, days)
+        return Reply { text: hemogram.render.render_usage(doc), is_error: false }
+    }
+    if params.name == "hemogram_tasks" {
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(project, 3)
+        let since: i64 = args.since ?? 0i64
+        let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+        if !vd.ok { return Reply { text: "vault is unavailable: ${vd.error}", is_error: true } }
+        let doc: hemogram.model.TasksDoc = hemogram.core.build_tasks(vd, cfg, ctx, since)
+        if doc.count == 0 { return Reply { text: "No open vault tasks match.", is_error: false } }
+        return Reply { text: hemogram.render.render_tasks(doc), is_error: false }
+    }
+    if params.name == "hemogram_health" {
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+        let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+        let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+        let oc_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.opencode_db)
+        let en_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.engram_db)
+        let doc: hemogram.model.HealthDoc = hemogram.core.build_health(oc, en, vd, cfg, oc_stats, en_stats, ctx)
+        return Reply { text: hemogram.render.render_health(doc), is_error: false }
+    }
+    Reply { text: "Unknown tool '${params.name}'. Available: hemogram_resume, hemogram_usage, hemogram_tasks, hemogram_health.", is_error: true }
+}
+
+priv fn clamp_limit(v: Option<i64>) -> u64 {
+    let n: i64 = v ?? 3i64
+    if n < 1i64 { return 1u64 }
+    if n > 20i64 { return 20u64 }
+    n.to_u64()
+}
+
+impl jsonrpc.Handler for Mcp {
+    fn call(mut h: Mcp, req: jsonrpc.RequestView, mut out: jsonrpc.ResultWriter) fails { jsonrpc.RpcError } {
+        if req.method_eq("initialize") {
+            let payload: str = "{\"protocolVersion\":\"${PROTOCOL_VERSION}\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"hemogram\",\"version\":\"${h.version}\"}}"
+            try { out.raw(payload)? } catch { _ => fail jsonrpc.RpcError.internal_error("cannot encode initialize") }
+            return
+        }
+        if req.method_eq("ping") {
+            try { out.raw("{}")? } catch { _ => fail jsonrpc.RpcError.internal_error("cannot encode ping") }
+            return
+        }
+        if req.method_eq("tools/list") {
+            try { out.raw(TOOLS)? } catch { _ => fail jsonrpc.RpcError.internal_error("cannot encode tools") }
+            return
+        }
+        if req.method_eq("tools/call") {
+            let parsed: Option<CallParams> = req.decode_opt_params<CallParams>()?
+            let params: CallParams = match parsed {
+                .Some(p) => p,
+                .None => fail jsonrpc.RpcError.invalid_params("missing params"),
+            }
+            let _ = params
+            match h.precomputed {
+                .Some(payload) => {
+                    try { out.raw(payload)? } catch { _ => fail jsonrpc.RpcError.internal_error("cannot encode tool result") }
+                    return
+                },
+                .None => fail jsonrpc.RpcError.internal_error("tool call was not prepared"),
+            }
+        }
+        fail jsonrpc.RpcError.method_not_found()
+    }
+
+    fn notify(mut h: Mcp, req: jsonrpc.RequestView) {
+        let _ = req.method_eq("notifications/initialized")
+    }
+}
+
+/// Reads newline-delimited JSON-RPC messages from stdin until EOF and writes one response per
+/// request to stdout. Notifications (`notifications/initialized`, cancellations) get no reply.
+pub fn serve(version: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let pending: Vec<u8> = []
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0 { break }
+        pending.push_bytes(chunk.view_of())
+        loop {
+            let nl: u64 = std.bytes.find_byte(pending, 0, pending.len(), 10u8)
+            if nl >= pending.len() { break }
+            let line_bytes: Vec<u8> = []
+            if nl > 0 { line_bytes.push_bytes(pending[0..nl]) }
+            let rest: Vec<u8> = []
+            if nl + 1 < pending.len() { rest.push_bytes(pending[nl + 1..pending.len()]) }
+            pending = rest
+            let line_opt: Option<str> = (try std.text.from_utf8(line_bytes)).ok()
+            if line_opt is .Some(line) {
+                let trimmed: str = std.text.trim(line)
+                if !trimmed.is_empty() {
+                    let prepared: Option<str> = precompute(trimmed)
+                    let server: jsonrpc.Server<Mcp> = jsonrpc.Server.new(Mcp { version: version.clone(), precomputed: prepared })
+                    let response: Option<str> = server.handle_str(trimmed)
+                    if response is .Some(resp) {
+                        let ok: bool = try {
+                            std.sys.Stdio.write_out(resp)?
+                            std.sys.Stdio.write_out("\n")?
+                            true
+                        } catch { std.sys.IoError { .. } => false }
+                        if !ok { return 0u8 }
+                    }
+                }
+            }
+        }
+    }
+    // A final message without a trailing newline (EOF right after `}`).
+    if pending.len() > 0 {
+        let tail: Option<str> = (try std.text.from_utf8(pending)).ok()
+        if tail is .Some(line) {
+            let trimmed: str = std.text.trim(line)
+            if !trimmed.is_empty() {
+                let prepared: Option<str> = precompute(trimmed)
+                let server: jsonrpc.Server<Mcp> = jsonrpc.Server.new(Mcp { version: version.clone(), precomputed: prepared })
+                if server.handle_str(trimmed) is .Some(resp) {
+                    let _ = try { std.sys.Stdio.write_out(resp)? } catch { std.sys.IoError { .. } => () }
+                    let _ = try { std.sys.Stdio.write_out("\n")? } catch { std.sys.IoError { .. } => () }
+                }
+            }
+        }
+    }
+    0u8
+}
+
+test "mcp initialize, tools/list and notifications" {
+    let server: jsonrpc.Server<Mcp> = jsonrpc.Server.new(Mcp { version: VERSION, precomputed: .None })
+    let init: Option<str> = server.handle_str(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)
+    assert (init ?? "").contains("\"serverInfo\":{\"name\":\"hemogram\"")
+    let list: Option<str> = server.handle_str(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+    let listed: str = list ?? ""
+    assert listed.contains("hemogram_resume")
+    assert listed.contains("hemogram_usage")
+    assert listed.contains("hemogram_tasks")
+    assert listed.contains("hemogram_health")
+    let note: Option<str> = server.handle_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    assert note.is_none()
+    let bad: Option<str> = server.handle_str(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#)
+    assert (bad ?? "").contains("-32601")
+    assert tool_result_json("a\"b", true).contains("a\\\"b")
+}
+
+test "args decode with optional fields omitted" {
+    let p: CallParams = std.json.decode<CallParams>(r#"{"name":"hemogram_resume","arguments":{"project":"finance"}}"#)?
+    let a: ToolArgs = p.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None }
+    assert (a.project ?? "") == "finance"
+    assert clamp_limit(a.limit) == 3
+    assert clamp_limit(.Some(0)) == 1
+    assert clamp_limit(.Some(99)) == 20
+}
