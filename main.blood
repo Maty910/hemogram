@@ -1,0 +1,330 @@
+/// Hemogram entry point: a read-only lens over OpenCode, Engram and an Obsidian vault.
+namespace hemogram
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = r#"hemogram 0.1.0 — read-only context for OpenCode, Engram and Obsidian
+
+usage:
+  hemogram resume [--project P] [--limit N] [--json | --jsonl]
+      Where work stands: journal, worktrees, sessions, memories, todos, notes.
+  hemogram brief [--project P] [--limit N]
+      Markdown context pack to paste into an agent session.
+  hemogram usage [--days N] [--json | --jsonl]
+      Cost, tokens and runs per project, agent and model (default: 30 days, 0 = all).
+  hemogram tasks [--project P] [--since N] [--json | --jsonl]
+      Open checkboxes from the Obsidian vault (N = notes from the last N days).
+  hemogram health [--json]
+      Source status, database sizes and warnings.
+  hemogram mcp
+      Start the MCP server on stdio (newline-delimited JSON-RPC 2.0).
+  hemogram init
+      Write an example config to ~/.config/hemogram/config.toml.
+
+environment:
+  HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG
+
+Every source is opened read-only: Hemogram never writes to OpenCode, Engram or the vault.
+"#
+
+const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; uncomment a line to set it.
+# opencode_db = "~/.local/share/opencode/opencode.db"
+# engram_db = "~/.engram/engram.db"
+# vault = "~/Documents/MyVault"      # auto-detected under ~/Documents when omitted
+# daily_folder = "Daily Notes"
+
+# Map OpenCode agent names to the roles shown next to them in resume and usage.
+# [roles]
+# thor = "build"
+# heimdall = "review"
+
+# Match Obsidian notes to a project by folder prefix or keyword (path or title, case-insensitive).
+# [projects.web_app]
+# folders = ["apps/**"]
+# keywords = ["DEV-"]
+"#
+
+struct Opts {
+    project: str,
+    limit: u64,
+    days: i64,
+    since: i64,
+    json: bool,
+    jsonl: bool,
+}
+
+fn Opts.default() -> Opts {
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false }
+}
+
+priv fn write_out(s: str) -> () needs { std.sys.Stdio } {
+    let ok: bool = try {
+        std.sys.Stdio.write_out(s)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+priv fn write_err(s: str) -> () needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+priv fn parse_int(s: str) -> Option<i64> {
+    (try std.num.parse_i64(s)).ok()
+}
+
+/// Parses flags after the subcommand. Returns the offending argument on error.
+fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
+    let o: Opts = defaults
+    let i: u64 = 1
+    while i < words.len() {
+        let w: str = words[i].clone()
+        if w == "--project" {
+            if i + 1 >= words.len() { return .Err("--project needs a value".clone()) }
+            o.project = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--project=") {
+            o.project = w[10..].clone()
+            i += 1
+            continue
+        }
+        if w == "--limit" {
+            if i + 1 >= words.len() { return .Err("--limit needs a value".clone()) }
+            let parsed: Option<i64> = parse_int(words[i + 1])
+            if parsed is .None { return .Err("--limit expects a positive integer".clone()) }
+            let n: i64 = parsed ?? 3i64
+            if n < 1i64 { return .Err("--limit expects a positive integer".clone()) }
+            o.limit = n.to_u64()
+            i += 2
+            continue
+        }
+        if w == "--days" {
+            if i + 1 >= words.len() { return .Err("--days needs a value".clone()) }
+            let parsed: Option<i64> = parse_int(words[i + 1])
+            if parsed is .None || (parsed ?? 0i64) < 0i64 { return .Err("--days expects a non-negative integer".clone()) }
+            o.days = parsed ?? 30i64
+            i += 2
+            continue
+        }
+        if w == "--since" {
+            if i + 1 >= words.len() { return .Err("--since needs a value".clone()) }
+            let parsed: Option<i64> = parse_int(words[i + 1])
+            if parsed is .None || (parsed ?? 0i64) < 0i64 { return .Err("--since expects a non-negative integer".clone()) }
+            o.since = parsed ?? 0i64
+            i += 2
+            continue
+        }
+        if w == "--json" {
+            o.json = true
+            i += 1
+            continue
+        }
+        if w == "--jsonl" {
+            o.jsonl = true
+            i += 1
+            continue
+        }
+        if w == "-h" || w == "--help" {
+            o.json = false
+            o.jsonl = false
+            o.project = "__help__".clone()
+            i += 1
+            continue
+        }
+        return .Err("unknown option: ${w}")
+    }
+    .Ok(o)
+}
+
+priv fn json_line(s: str) -> () needs { std.sys.Stdio } {
+    write_out(s)
+    write_out("\n")
+}
+
+/// Writes a JSON document followed by a newline.
+priv fn write_json(s: str) -> () needs { std.sys.Stdio } {
+    write_out(s)
+    write_out("\n")
+}
+
+test "parse_opts reads values and rejects unknown flags" {
+    let base: Opts = Opts.default()
+    let a: Result<Opts, str> = parse_opts(["resume", "--project=finance", "--limit", "5", "--json"], move base)
+    let o: Opts = match a { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert o.project == "finance"
+    assert o.limit == 5
+    assert o.json
+    let b: Result<Opts, str> = parse_opts(["resume", "--bogus"], move Opts.default())
+    assert b.is_err()
+    let c: Result<Opts, str> = parse_opts(["usage", "--days", "-1"], move Opts.default())
+    assert c.is_err()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words: Vec<str> = std.os.args()
+        if words.len() == 0 {
+            write_out(HELP)
+            return 0u8
+        }
+        let cmd: str = words[0].clone()
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            write_out(HELP)
+            return 0u8
+        }
+        if cmd == "--version" || cmd == "-V" || cmd == "version" {
+            json_line("hemogram ${VERSION}")
+            return 0u8
+        }
+        if cmd == "init" {
+            return cmd_init()
+        }
+        if cmd == "mcp" {
+            return hemogram.mcp.serve(VERSION)
+        }
+
+        let defaults: Opts = if cmd == "usage" {
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false }
+        } else {
+            Opts.default()
+        }
+        let parsed: Result<Opts, str> = parse_opts(words, move defaults)
+        let o: Opts = match parsed {
+            .Ok(v) => v,
+            .Err(msg) => {
+                write_err("hemogram: ${msg}")
+                write_err("try: hemogram --help")
+                return 2u8
+            },
+        }
+        if o.project == "__help__" {
+            write_out(HELP)
+            return 0u8
+        }
+
+        if cmd == "resume" || cmd == "brief" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
+            let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+            let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+            let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+            let doc: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
+            if !o.project.is_empty() && doc.projects.len() == 0 {
+                write_err("hemogram: no project matches '${o.project}'")
+                return 1u8
+            }
+            if o.jsonl {
+                for p in doc.projects {
+                    write_json(std.json.encode<hemogram.model.ProjectResume>(p))
+                }
+                return 0u8
+            }
+            if o.json {
+                write_json(std.json.encode<hemogram.model.ResumeDoc>(doc))
+                return 0u8
+            }
+            if cmd == "brief" {
+                write_out(hemogram.render.render_brief(doc, cfg, ctx.now_ms))
+            } else {
+                write_out(hemogram.render.render_resume(doc, cfg, ctx.now_ms))
+            }
+            return 0u8
+        }
+
+        if cmd == "usage" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
+            let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+            if !oc.ok {
+                write_err("hemogram: opencode is unavailable: ${oc.error}")
+                return 1u8
+            }
+            let doc: hemogram.model.UsageDoc = hemogram.core.build_usage(oc, cfg, ctx, o.days)
+            if o.jsonl {
+                for p in doc.projects {
+                    write_json(std.json.encode<hemogram.model.UsageProject>(p))
+                }
+                return 0u8
+            }
+            if o.json {
+                write_json(std.json.encode<hemogram.model.UsageDoc>(doc))
+                return 0u8
+            }
+            write_out(hemogram.render.render_usage(doc))
+            return 0u8
+        }
+
+        if cmd == "tasks" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
+            let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+            if !vd.ok {
+                write_err("hemogram: vault is unavailable: ${vd.error}")
+                return 1u8
+            }
+            let doc: hemogram.model.TasksDoc = hemogram.core.build_tasks(vd, cfg, ctx, o.since)
+            if o.jsonl {
+                for t in doc.tasks {
+                    write_json(std.json.encode<hemogram.model.TaskView>(t))
+                }
+                return 0u8
+            }
+            if o.json {
+                write_json(std.json.encode<hemogram.model.TasksDoc>(doc))
+                return 0u8
+            }
+            if doc.count == 0 {
+                write_err("hemogram: no open vault tasks match")
+                return 0u8
+            }
+            write_out(hemogram.render.render_tasks(doc))
+            return 0u8
+        }
+
+        if cmd == "health" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
+            let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+            let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+            let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+            let oc_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.opencode_db)
+            let en_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.engram_db)
+            let doc: hemogram.model.HealthDoc = hemogram.core.build_health(oc, en, vd, cfg, oc_stats, en_stats, ctx)
+            if o.json || o.jsonl {
+                write_json(std.json.encode<hemogram.model.HealthDoc>(doc))
+                return 0u8
+            }
+            write_out(hemogram.render.render_health(doc))
+            return 0u8
+        }
+
+        write_err("hemogram: unknown command '${cmd}'")
+        write_err("try: hemogram --help")
+        2u8
+    }
+}
+
+priv fn cmd_init() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let home: str = std.sys.home_dir() ?? "/"
+    let dir: str = "${home}/.config/hemogram"
+    let path: str = "${dir}/config.toml"
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if exists {
+        json_line("config already exists: ${path}")
+        return 0u8
+    }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    let ok: bool = try {
+        let _ = std.sys.write_text(path, CONFIG_EXAMPLE)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        write_err("hemogram: cannot write ${path}")
+        return 1u8
+    }
+    json_line("wrote ${path}")
+    json_line("edit it to map agents to roles and notes to projects, then run: hemogram health")
+    0u8
+}
