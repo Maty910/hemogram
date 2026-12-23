@@ -1,0 +1,228 @@
+/// Configuration: sensible defaults, optional TOML at `~/.config/hemogram/config.toml`,
+/// and environment overrides (`HEMOGRAM_OPENCODE_DB`, `HEMOGRAM_ENGRAM_DB`, `HEMOGRAM_VAULT`).
+namespace hemogram.config
+
+pub struct ProjectRule {
+    pub name: str,
+    pub folders: Vec<str>,
+    pub keywords: Vec<str>,
+}
+
+pub struct Config {
+    pub home: str,
+    pub config_path: str,
+    pub opencode_db: str,
+    pub engram_db: str,
+    pub vault: str,
+    pub daily_folder: str,
+    pub roles: Vec<(str, str)>,
+    pub rules: Vec<ProjectRule>,
+}
+
+pub fn default_config(home: str) -> Config {
+    Config {
+        home: home.clone(),
+        config_path: "${home}/.config/hemogram/config.toml",
+        opencode_db: "${home}/.local/share/opencode/opencode.db",
+        engram_db: "${home}/.engram/engram.db",
+        vault: "",
+        daily_folder: "Daily Notes",
+        roles: [],
+        rules: [],
+    }
+}
+
+pub fn Config.role_of(cfg: Config, agent: str) -> str {
+    let want: str = hemogram.util.lower(agent)
+    for pair in cfg.roles {
+        if pair.0 == want { return pair.1.clone() }
+    }
+    ""
+}
+
+pub fn Config.rule_for(cfg: Config, project: str) -> Option<ProjectRule> {
+    let want: str = hemogram.util.lower(project)
+    for r in cfg.rules {
+        if r.name == want { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// True when a note (relative path + title) belongs to the project described by `rule`.
+pub fn rule_matches(rule: ProjectRule, rel: str, title: str) -> bool {
+    let path_l: str = hemogram.util.lower(rel)
+    for folder in rule.folders {
+        let f0: str = trim_lower(folder)
+        let f: str = if f0.ends_with("/**") { f0[0..f0.len() - 3].clone() } else { f0.clone() }
+        if f.is_empty() { continue }
+        if path_l.starts_with(f) || path_l.contains(f) { return true }
+    }
+    for kw in rule.keywords {
+        let k: str = std.text.trim(kw.clone())
+        if k.is_empty() { continue }
+        if title.contains(k) { return true }
+    }
+    false
+}
+
+priv fn trim_lower(s: str) -> str {
+    let l: str = hemogram.util.lower(s)
+    std.text.trim(l)
+}
+
+/// True when a note belongs to `project`, using the configured rule when present and the
+/// lowercase project key as a path/title substring otherwise.
+pub fn note_matches(cfg: Config, project: str, rel: str, title: str) -> bool {
+    match cfg.rule_for(project) {
+        .Some(rule) => rule_matches(rule, rel, title),
+        .None => {
+            let key: str = hemogram.util.lower(project)
+            let path_l: str = hemogram.util.lower(rel)
+            let title_l: str = hemogram.util.lower(title)
+            path_l.contains(key) || title_l.contains(key)
+        }
+    }
+}
+
+fn push_unique(mut xs: Vec<str>, value: str) {
+    for x in xs {
+        if x == value { return }
+    }
+    xs.push(value.clone())
+}
+
+/// Applies the contents of a TOML config file onto `cfg`. Malformed TOML is ignored: the
+/// defaults stay in place and `health` still reports which paths exist.
+pub fn apply_toml(move cfg: Config, text: str) -> Config {
+    let parsed: Option<toml.Value> = (try toml.parse(text)).ok()
+    if parsed is .None { return cfg }
+    let doc: toml.Value = parsed ?? toml.Value.Table { entries: [] }
+    let home: str = cfg.home.clone()
+    if doc.get_str("opencode_db") is .Some(v) { cfg.opencode_db = resolve_path(home, v) }
+    if doc.get_str("engram_db") is .Some(v) { cfg.engram_db = resolve_path(home, v) }
+    if doc.get_str("vault") is .Some(v) { cfg.vault = resolve_path(home, v) }
+    if doc.get_str("daily_folder") is .Some(v) { cfg.daily_folder = v.clone() }
+
+    match doc.get_table("roles") {
+        .Some(toml.Value.Table { entries }) => {
+            for e in entries {
+                if e.value is toml.Value.Str { v } {
+                    cfg.roles.push((hemogram.util.lower(e.key), v.clone()))
+                }
+            }
+        },
+        _ => {},
+    }
+    match doc.get_table("projects") {
+        .Some(toml.Value.Table { entries }) => {
+            for e in entries {
+                if e.value is toml.Value.Table { .. } {
+                    let rule: ProjectRule = ProjectRule {
+                        name: hemogram.util.lower(e.key),
+                        folders: [],
+                        keywords: [],
+                    }
+                    if e.value.get_array("folders") is .Some(items) {
+                        for it in items {
+                            if it is toml.Value.Str { v } { rule.folders.push(v.clone()) }
+                        }
+                    }
+                    if e.value.get_array("keywords") is .Some(items) {
+                        for it in items {
+                            if it is toml.Value.Str { v } { rule.keywords.push(v.clone()) }
+                        }
+                    }
+                    cfg.rules.push(rule)
+                }
+            }
+        },
+        _ => {},
+    }
+    cfg
+}
+
+/// Expands a leading `~/` or `$HOME/` against `home`; every other path is kept verbatim.
+pub fn resolve_path(home: str, p: str) -> str {
+    if p == "~" { return home.clone() }
+    if p.starts_with("~/") {
+        let rest: str = p[2..].clone()
+        return "${home}/${rest}"
+    }
+    if p.starts_with("$$HOME/") {
+        let rest: str = p[6..].clone()
+        return "${home}/${rest}"
+    }
+    p.clone()
+}
+
+/// Finds an Obsidian vault when none is configured: the first direct child of `home/Documents`
+/// or `home` that contains an `.obsidian` directory.
+pub fn detect_vault(home: str) -> Option<str> needs { std.sys.Fs } {
+    let bases: [str; 2] = ["${home}/Documents", home.clone()]
+    for base in bases {
+        let entries: Option<Vec<std.sys.DirEntry>> = (try std.sys.Fs.list(base)).ok()
+        if entries is .Some(list) {
+            for e in list {
+                if e.kind != std.sys.FileKind.Dir { continue }
+                if e.name.starts_with(".") { continue }
+                let candidate: str = "${base}/${e.name}"
+                let has_obsidian: bool = try { std.sys.Fs.exists("${candidate}/.obsidian")? } catch { std.sys.IoError { .. } => false }
+                if has_obsidian { return .Some(candidate) }
+            }
+        }
+    }
+    .None
+}
+
+/// Loads the effective configuration: defaults, config file, environment overrides, and
+/// vault auto-detection when no vault was given.
+pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
+    let home: str = std.sys.home_dir() ?? "/"
+    let cfg: Config = default_config(home)
+    if std.sys.Env.var("HEMOGRAM_CONFIG") is .Some(path) { cfg.config_path = path }
+    let text: Option<str> = (try std.sys.Fs.read_text(cfg.config_path)).ok()
+    if text is .Some(t) { cfg = apply_toml(move cfg, t) }
+    if std.sys.Env.var("HEMOGRAM_OPENCODE_DB") is .Some(v) { cfg.opencode_db = v }
+    if std.sys.Env.var("HEMOGRAM_ENGRAM_DB") is .Some(v) { cfg.engram_db = v }
+    if std.sys.Env.var("HEMOGRAM_VAULT") is .Some(v) { cfg.vault = v }
+    if cfg.vault.is_empty() {
+        if detect_vault(cfg.home) is .Some(v) { cfg.vault = v }
+    }
+    cfg
+}
+
+test "toml config fills roles, rules and paths" {
+    let home: str = "/home/u"
+    let text: str = r#"
+opencode_db = "~/oc.db"
+vault = "$HOME/vault"
+
+[roles]
+thor = "build"
+heimdall = "review"
+
+[projects.web_app]
+folders = ["apps/**"]
+keywords = ["DEV-", "web app"]
+"#
+    let cfg: Config = apply_toml(move default_config(home), text)
+    assert cfg.opencode_db == "/home/u/oc.db"
+    assert cfg.vault == "/home/u/vault"
+    assert cfg.role_of("Thor") == "build"
+    assert cfg.role_of("unknown") == ""
+    assert cfg.rules.len() == 1
+    assert cfg.rules[0].name == "web_app"
+    assert cfg.rules[0].folders[0] == "apps/**"
+    assert note_matches(cfg, "web_app", "apps/meeting-notes/x.md", "x")
+    assert note_matches(cfg, "web_app", "notes/dev-342.md", "DEV-342 fix")
+    assert !note_matches(cfg, "web_app", "Busqueda/dev-remoto.md", "dev-remoto")
+    assert !note_matches(cfg, "web_app", "archive/other.md", "post")
+    assert note_matches(cfg, "finance", "finance/plan.md", "plan")
+    assert !note_matches(cfg, "finance", "legacy/home.md", "legacy")
+}
+
+test "malformed toml keeps defaults" {
+    let cfg: Config = apply_toml(move default_config("/home/u"), "this is = = not toml")
+    assert cfg.opencode_db == "/home/u/.local/share/opencode/opencode.db"
+    assert cfg.vault == ""
+}
