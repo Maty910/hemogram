@@ -1,0 +1,40 @@
+# Hemogram — agent notes
+
+Hemogram is a Blood package (0.0.20, early pre-alpha) that reads OpenCode, Engram and an Obsidian
+vault read-only and exposes the result as a CLI and an MCP stdio server.
+
+## Commands
+
+```sh
+blood test                 # inner loop (unit tests live beside the code)
+blood check                # finish gate: types, ownership, effects
+blood lint                 # finish gate: style; dependency advisories may appear
+blood build -o hemogram    # release binary
+```
+
+Read Blood's own `skills/blood/SKILL.md` before changing `.blood` files. Blood has no `use`,
+no `let mut`, no inherent `impl`, no `.to_str()` on str slices (use `.clone()`), and closures with
+two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
+
+## Invariants
+
+- **Read-only.** Never write to `opencode.db`, `engram.db` or the vault. Only `bsqlite.Database.open`.
+- **Never select credential tables** (`account`, `credential`, `env_secret`) or engine internals.
+- **Missing source is data, not a crash.** Adapters return `ok: false` + `error`, and other sources
+  keep rendering.
+- **The JSON-RPC handler is pure.** `jsonrpc.Handler::call` cannot declare `needs`; host work
+  happens in `mcp.precompute` before the handler frames the reply.
+- **Public repo content is English.** Source strings, README, CHANGELOG, code comments.
+
+## Map
+
+`opencode.blood` / `engram.blood` / `vault.blood` adapters → `config.blood` (defaults, TOML, rules)
+→ `core.blood` (view builders) → `model.blood` (`@derive(std.Json)` views) → `render.blood` (text)
+and `mcp.blood` (JSON-RPC/stdio). `main.blood` parses flags and dispatches.
+
+## Known limits
+
+- OpenCode schema support is `session_v2` (tested on 2.6.7). Unknown schemas surface in `health`.
+- Engram timestamps are UTC text; comparisons are lexicographic on `YYYY-MM-DD HH:MM:SS`.
+- Usage "last active" uses OpenCode's `time_updated`; automation sessions are hidden from the
+  multi-project resume unless a project is requested.
