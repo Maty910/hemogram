@@ -1,0 +1,101 @@
+/// ANSI styling for human-readable terminal output. The default is plain text: JSON, JSONL,
+/// MCP replies and the Markdown brief always render with `Style.plain()`. Colored output is
+/// only selected by the CLI when stdout is a terminal (or with `--color=always`).
+namespace hemogram.style
+
+@derive(Copy)
+pub struct Style {
+    pub enabled: bool,
+}
+
+pub fn Style.plain() -> Style {
+    Style { enabled: false }
+}
+
+pub fn Style.colored() -> Style {
+    Style { enabled: true }
+}
+
+/// Builds an ANSI SGR sequence (`ESC [ codes m`) from raw bytes so the source stays ASCII.
+priv fn sgr(codes: str) -> str {
+    let b: Vec<u8> = []
+    b.push_byte(27u8)
+    b.push_byte(91u8)
+    b.push_bytes(codes)
+    b.push_byte(109u8)
+    try { std.text.from_utf8(b)? } catch { std.Malformed { .. } => "" }
+}
+
+/// Wraps `text` in an SGR style, or returns it untouched when styling is disabled.
+pub fn Style.paint(st: Style, codes: str, text: str) -> str {
+    if !st.enabled || text.is_empty() { return text.clone() }
+    let out: str = sgr(codes)
+    out.push(text)
+    out.push(sgr("0"))
+    out
+}
+
+pub fn Style.bold(st: Style, text: str) -> str { st.paint("1", text) }
+pub fn Style.dim(st: Style, text: str) -> str { st.paint("2", text) }
+pub fn Style.red(st: Style, text: str) -> str { st.paint("31", text) }
+pub fn Style.green(st: Style, text: str) -> str { st.paint("32", text) }
+pub fn Style.yellow(st: Style, text: str) -> str { st.paint("33", text) }
+pub fn Style.magenta(st: Style, text: str) -> str { st.paint("35", text) }
+pub fn Style.cyan(st: Style, text: str) -> str { st.paint("36", text) }
+pub fn Style.bold_cyan(st: Style, text: str) -> str { st.paint("1;36", text) }
+pub fn Style.bold_green(st: Style, text: str) -> str { st.paint("1;32", text) }
+pub fn Style.bold_yellow(st: Style, text: str) -> str { st.paint("1;33", text) }
+pub fn Style.bold_red(st: Style, text: str) -> str { st.paint("1;31", text) }
+pub fn Style.bold_magenta(st: Style, text: str) -> str { st.paint("1;35", text) }
+
+/// Removes SGR escape sequences from `s` (used by tests to prove visible text is unchanged).
+pub fn strip_ansi(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 27u8 {
+            let j: u64 = i + 1
+            while j < s.len() && s.byte(j) != 109u8 { j += 1 }
+            if j < s.len() { i = j + 1 } else { i = j }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => "" }
+}
+
+/// Decides whether human output gets color. Explicit flags win; otherwise color is used only
+/// on a terminal, with `NO_COLOR` set or `TERM=dumb` disabling it.
+pub fn resolve(mode: str) -> Style needs { std.sys.Stdio, std.sys.Env } {
+    if mode == "always" { return Style.colored() }
+    if mode == "never" { return Style.plain() }
+    if std.sys.Env.var("NO_COLOR") is .Some(_) { return Style.plain() }
+    if std.sys.Env.var("TERM") is .Some(term) {
+        if term == "dumb" { return Style.plain() }
+    }
+    if std.sys.Stdio.is_tty(1) { Style.colored() } else { Style.plain() }
+}
+
+test "plain style never emits escapes" {
+    let plain: Style = Style.plain()
+    assert plain.bold("x") == "x"
+    assert plain.cyan("ok") == "ok"
+    assert plain.dim("") == ""
+}
+
+test "colored style wraps with SGR and strips back to the same text" {
+    let c: Style = Style.colored()
+    let t: str = c.bold_cyan("finance")
+    assert t.byte(0) == 27u8
+    assert t.byte(1) == 91u8
+    assert t.len() > "finance".len()
+    assert strip_ansi(t) == "finance"
+    let line: str = "a "
+    line.push(c.yellow("2 due"))
+    line.push(" b ")
+    line.push(c.green("$1.50"))
+    assert strip_ansi(line) == "a 2 due b $1.50"
+    assert strip_ansi("plain") == "plain"
+}
