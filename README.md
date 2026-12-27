@@ -88,6 +88,12 @@ hemogram tasks --since 7 --jsonl | bjq -r '"\(.date)  \(.text)"'
 hemogram resume --json       | bjq '.projects[] | {project, worktrees: (.worktrees | length)}'
 ```
 
+- `--color auto|always|never` (or `--no-color`) adds ANSI color to the human output of `resume`, `usage`, `tasks` and `health`. `brief` always stays plain Markdown, and `--json`, `--jsonl` and MCP replies are never colored. `auto` (the default) colors only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`; `always` paints through a pipe, `never` disables. Colors highlight project headers, runtimes, agents and roles, costs, memory kinds, due reviews, priorities, tags and health status/warnings:
+
+```sh
+hemogram resume --color=always | less -R
+```
+
 ### Worktrees, not just projects
 
 A project key comes from the repository root, so a worktree is grouped under its real project and shown as its own task:
@@ -197,11 +203,12 @@ The file size and free-page numbers come from the 100-byte SQLite header, read w
 | `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules and agent roles. |
 | `core.blood` | Aggregation into views: resume, usage, health, tasks. Sorting and totals use integer cents. |
 | `model.blood` | `@derive(std.Json)` views shared by `--json` and tests. |
-| `render.blood` | Plain-text and Markdown renderers. |
+| `style.blood` | ANSI palette and `Style` (`plain`/`colored`), `NO_COLOR`/TTY resolution, `strip_ansi` for tests. |
+| `render.blood` | Text and Markdown renderers; every function takes a `Style`, so plain output is the colored text minus escapes. |
 | `mcp.blood` | `pkg/jsonrpc` handler + stdio framing for the MCP server. |
 | `main.blood` | CLI parsing and dispatch. |
 
-Tests live next to the code (`test "..."` blocks, 22 cases) and never touch your real databases: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, renderers and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, 24 cases) and never touch your real databases: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, renderers (plain and colored, proving ANSI adds no visible text) and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
