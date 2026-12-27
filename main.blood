@@ -21,6 +21,13 @@ usage:
   hemogram init
       Write an example config to ~/.config/hemogram/config.toml.
 
+output:
+  --color auto|always|never   ANSI color for resume, usage, tasks and health
+                              (default: auto, only on a terminal; NO_COLOR and TERM=dumb disable it)
+  --no-color                  same as --color never
+  --json | --jsonl            machine output; never colored
+  brief is always plain Markdown so it can be pasted into an agent session.
+
 environment:
   HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG
 
@@ -51,10 +58,15 @@ struct Opts {
     since: i64,
     json: bool,
     jsonl: bool,
+    color: str,
 }
 
 fn Opts.default() -> Opts {
-    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false }
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
+}
+
+priv fn valid_color(mode: str) -> bool {
+    mode == "auto" || mode == "always" || mode == "never"
 }
 
 priv fn write_out(s: str) -> () needs { std.sys.Stdio } {
@@ -126,6 +138,26 @@ fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
             i += 1
             continue
         }
+        if w == "--no-color" {
+            o.color = "never".clone()
+            i += 1
+            continue
+        }
+        if w == "--color" {
+            if i + 1 >= words.len() { return .Err("--color needs a value: auto, always or never".clone()) }
+            let mode: str = words[i + 1].clone()
+            if !valid_color(mode) { return .Err("--color expects auto, always or never".clone()) }
+            o.color = mode
+            i += 2
+            continue
+        }
+        if w.starts_with("--color=") {
+            let mode: str = w[8..].clone()
+            if !valid_color(mode) { return .Err("--color expects auto, always or never".clone()) }
+            o.color = mode
+            i += 1
+            continue
+        }
         if w == "-h" || w == "--help" {
             o.json = false
             o.jsonl = false
@@ -160,6 +192,17 @@ test "parse_opts reads values and rejects unknown flags" {
     assert b.is_err()
     let c: Result<Opts, str> = parse_opts(["usage", "--days", "-1"], move Opts.default())
     assert c.is_err()
+    let d: Result<Opts, str> = parse_opts(["resume", "--color=always"], move Opts.default())
+    let od: Opts = match d { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert od.color == "always"
+    let e: Result<Opts, str> = parse_opts(["resume", "--no-color"], move Opts.default())
+    let oe: Opts = match e { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert oe.color == "never"
+    let f: Result<Opts, str> = parse_opts(["resume", "--color", "never"], move Opts.default())
+    let of: Opts = match f { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert of.color == "never"
+    let g: Result<Opts, str> = parse_opts(["resume", "--color=rainbow"], move Opts.default())
+    assert g.is_err()
 }
 
 pub fn main() -> u8 {
@@ -186,7 +229,7 @@ pub fn main() -> u8 {
         }
 
         let defaults: Opts = if cmd == "usage" {
-            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false }
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
         } else {
             Opts.default()
         }
@@ -228,7 +271,8 @@ pub fn main() -> u8 {
             if cmd == "brief" {
                 write_out(hemogram.render.render_brief(doc, cfg, ctx.now_ms))
             } else {
-                write_out(hemogram.render.render_resume(doc, cfg, ctx.now_ms))
+                let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
+                write_out(hemogram.render.render_resume(doc, cfg, ctx.now_ms, style))
             }
             return 0u8
         }
@@ -252,7 +296,7 @@ pub fn main() -> u8 {
                 write_json(std.json.encode<hemogram.model.UsageDoc>(doc))
                 return 0u8
             }
-            write_out(hemogram.render.render_usage(doc))
+            write_out(hemogram.render.render_usage(doc, hemogram.style.resolve(o.color.clone())))
             return 0u8
         }
 
@@ -279,7 +323,7 @@ pub fn main() -> u8 {
                 write_err("hemogram: no open vault tasks match")
                 return 0u8
             }
-            write_out(hemogram.render.render_tasks(doc))
+            write_out(hemogram.render.render_tasks(doc, hemogram.style.resolve(o.color.clone())))
             return 0u8
         }
 
@@ -296,7 +340,7 @@ pub fn main() -> u8 {
                 write_json(std.json.encode<hemogram.model.HealthDoc>(doc))
                 return 0u8
             }
-            write_out(hemogram.render.render_health(doc))
+            write_out(hemogram.render.render_health(doc, hemogram.style.resolve(o.color.clone())))
             return 0u8
         }
 
