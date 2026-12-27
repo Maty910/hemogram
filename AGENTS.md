@@ -29,8 +29,10 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 ## Map
 
 `opencode.blood` / `engram.blood` / `vault.blood` adapters → `config.blood` (defaults, TOML, rules)
-→ `core.blood` (view builders) → `model.blood` (`@derive(std.Json)` views) → `render.blood` (text)
-and `mcp.blood` (JSON-RPC/stdio). `main.blood` parses flags and dispatches.
+→ `core.blood` (view builders) → `model.blood` (`@derive(std.Json)` views) → `render.blood` (text, takes a
+`style.Style`) and `mcp.blood` (JSON-RPC/stdio). `style.blood` holds the ANSI palette and
+`resolve` (`--color`, TTY, `NO_COLOR`, `TERM=dumb`); JSON, JSONL, MCP and `brief` are always
+plain. `main.blood` parses flags and dispatches.
 
 ## Known limits
 
