@@ -79,7 +79,7 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         if !project.is_empty() && doc.projects.len() == 0 {
             return Reply { text: "No project matches '${project}'. Try hemogram_health to see which sources are available.", is_error: false }
         }
-        return Reply { text: hemogram.render.render_resume(doc, cfg, ctx.now_ms), is_error: false }
+        return Reply { text: hemogram.render.render_resume(doc, cfg, ctx.now_ms, hemogram.style.Style.plain()), is_error: false }
     }
     if params.name == "hemogram_usage" {
         let days: i64 = args.days ?? 30i64
@@ -87,7 +87,7 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
         if !oc.ok { return Reply { text: "opencode is unavailable: ${oc.error}", is_error: true } }
         let doc: hemogram.model.UsageDoc = hemogram.core.build_usage(oc, cfg, ctx, days)
-        return Reply { text: hemogram.render.render_usage(doc), is_error: false }
+        return Reply { text: hemogram.render.render_usage(doc, hemogram.style.Style.plain()), is_error: false }
     }
     if params.name == "hemogram_tasks" {
         let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(project, 3)
@@ -96,7 +96,7 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         if !vd.ok { return Reply { text: "vault is unavailable: ${vd.error}", is_error: true } }
         let doc: hemogram.model.TasksDoc = hemogram.core.build_tasks(vd, cfg, ctx, since)
         if doc.count == 0 { return Reply { text: "No open vault tasks match.", is_error: false } }
-        return Reply { text: hemogram.render.render_tasks(doc), is_error: false }
+        return Reply { text: hemogram.render.render_tasks(doc, hemogram.style.Style.plain()), is_error: false }
     }
     if params.name == "hemogram_health" {
         let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
@@ -106,7 +106,7 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         let oc_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.opencode_db)
         let en_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.engram_db)
         let doc: hemogram.model.HealthDoc = hemogram.core.build_health(oc, en, vd, cfg, oc_stats, en_stats, ctx)
-        return Reply { text: hemogram.render.render_health(doc), is_error: false }
+        return Reply { text: hemogram.render.render_health(doc, hemogram.style.Style.plain()), is_error: false }
     }
     Reply { text: "Unknown tool '${params.name}'. Available: hemogram_resume, hemogram_usage, hemogram_tasks, hemogram_health.", is_error: true }
 }
