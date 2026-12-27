@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- ANSI color for human output (`resume`, `usage`, `tasks`, `health`): project headers, runtimes, agents and roles, costs, memory kinds, due reviews, priorities, tags, health status and warnings.
+- `--color auto|always|never` and `--no-color`. `auto` colors only on a terminal and respects `NO_COLOR` and `TERM=dumb`; `--json`, `--jsonl`, MCP replies and `brief` are never colored.
+- New `style.blood` module (`Style.plain()`/`Style.colored()`, `strip_ansi`); renderers take a `Style` and plain output equals colored output with escapes stripped. 24 unit tests.
+
 ## 0.1.0 — 2026-12-23
 
 First working cut.
