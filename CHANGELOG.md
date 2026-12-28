@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 — 2026-12-28
+
+- **Terminal UI**: `hemogram tui`, built on Blood's `pkg/tui` (retained-frame, whole-cell layout; the `tui` package plus its `terminal` dependency are declared with their grants in `package.blood`). It requires an interactive terminal and exits with code 2 with a hint otherwise.
+  - **projects** view: project sidebar (worktrees, open todos, due reviews) and a detail pane with worktrees (including `claimed @agent` badges), recent sessions, Engram memories, OpenCode todos, notes and vault tasks.
+  - **radar** view: active claims, collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state and changed files.
+  - Keys: `j`/`k` or arrows move the project selection, `PgDn`/`PgUp` (or `d`/`u`) scroll, `Home`/`g` and `End` jump, `Tab` (or `1`/`2`) switches views, `r` reloads every source and the radar, `q`/`Esc`/`Ctrl-C` quits.
+  - Palette matches the CLI (Blood red + violet) via `pkg/tui` colors; the architecture diagram now shows the TUI as a shipped surface.
+  - **Animated loading splash** on start: a braille spinner while reading OpenCode, Engram and Obsidian, then live `scanning worktrees n/total` progress as each candidate is inspected (radar exposes `candidates`, `scan_candidate` and `finish` so the loop can tick the spinner), cleared before the alternate screen opens.
+  - **Roomier layout**: bordered sidebar and detail/radar panels with padding, a header bar with underlined active tab, blank-line separation between sections, two-line worktree and finding rows, wrapped footer key hints, and a highlighted selected project.
+- Headless tests with `tui.TestApp`: drawing both views, selection/view/scroll/refresh/quit keys, sidebar badges and spinner glyphs (38 tests total).
+
 ## 0.3.0 — 2026-12-27
 
 - **Worktree claims**: short-lived leases in Hemogram's own state file (`~/.local/state/hemogram/claims.json`, configurable with `state_dir` / `HEMOGRAM_STATE_DIR`). A claim reserves a `(project, task)` pair — or a shared issue key such as `dev-342` — for one agent until it expires.

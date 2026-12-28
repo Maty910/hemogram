@@ -124,17 +124,17 @@
     <text x="950" y="324" class="m" font-size="12">Markdown context pack</text>
     <text x="950" y="342" class="s" font-size="12">paste into an agent session</text>
 
-    <rect x="930" y="372" width="236" height="86" rx="14" fill="#15131f" stroke="#ffffff" stroke-opacity="0.10" stroke-dasharray="5 5"/>
+    <rect x="930" y="372" width="236" height="86" rx="14" class="grn"/>
     <text x="950" y="404" class="t" font-size="17" font-weight="700">TUI · pkg/tui</text>
-    <text x="950" y="426" class="m" font-size="12">planned</text>
-    <text x="950" y="444" class="s" font-size="12">same views, navigable</text>
+    <text x="950" y="426" class="m" font-size="12">hemogram tui</text>
+    <text x="950" y="444" class="s" font-size="12">project detail + radar view</text>
   </g>
 
   <!-- arrows core -> surfaces -->
   <path d="M868 140 H922" class="ln"/>
   <path d="M868 211 H922" class="ln"/>
   <path d="M868 313 H922" class="ln"/>
-  <path d="M868 415 H922" class="ln" stroke-dasharray="4 4"/>
+  <path d="M868 415 H922" class="ln"/>
 
   <!-- footer -->
   <text x="36" y="556" class="s" font-size="12">No daemon · no network · no writes: SQLite files, Markdown and git are only read. Single native binary built with Blood 0.0.20.</text>

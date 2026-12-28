@@ -51,7 +51,7 @@ pub struct RadarDoc {
     pub stale: u64,
 }
 
-struct Candidate {
+pub struct Candidate {
     path: str,
     base: str,
     project: str,
@@ -88,7 +88,7 @@ pub fn issue_key(task: str) -> str {
 
 /// Worktree candidates seen in OpenCode sessions and Engram session directories, merged by path.
 /// When both runtimes touched a path its runtime reads `mixed`.
-priv fn candidates(oc: hemogram.opencode.OcData, en: hemogram.engram.EngData) -> Vec<Candidate> {
+pub fn candidates(oc: hemogram.opencode.OcData, en: hemogram.engram.EngData) -> Vec<Candidate> {
     let out: Vec<Candidate> = []
     for s in oc.sessions {
         if s.task.is_empty() || s.directory.is_empty() { continue }
@@ -186,7 +186,7 @@ pub fn hidden_path(path: str) -> bool {
     false
 }
 
-priv fn scan_one(c: Candidate, now_ms: i64, active_minutes: i64, stale_days: i64) -> WorktreeView needs { std.sys.Fs, std.sys.Clock } {
+pub fn scan_candidate(c: Candidate, now_ms: i64, active_minutes: i64, stale_days: i64) -> WorktreeView needs { std.sys.Fs, std.sys.Clock } {
     let view: WorktreeView = WorktreeView {
         project: c.project.clone(),
         task: c.task.clone(),
@@ -273,17 +273,31 @@ pub fn build(
     let wts: Vec<WorktreeView> = []
     for c in cands {
         if !filter.is_empty() && !c.project.contains(filter) { continue }
-        let w: WorktreeView = scan_one(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days)
-        match hemogram.claims.find_active(claims.clone(), w.project, w.task, ctx.now_ms) {
+        wts.push(scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
+    }
+    finish(cfg, ctx, claims, mut wts)
+}
+
+/// Attaches active claims, sorts the scanned worktrees and derives findings and counters.
+/// `build` calls this after scanning; the loading animation in `hemogram tui` scans candidates
+/// one by one with `candidates` + `scan_candidate` and then calls `finish`.
+pub fn finish(
+    cfg: hemogram.config.Config,
+    ctx: hemogram.core.Ctx,
+    claims: Vec<hemogram.claims.Claim>,
+    mut wts: Vec<WorktreeView>,
+) -> RadarDoc needs { std.sys.Clock } {
+    let filter: str = hemogram.util.lower(ctx.filter)
+    for i in 0..wts.len() {
+        match hemogram.claims.find_active(claims.clone(), wts[i].project, wts[i].task, ctx.now_ms) {
             .Some(cl) => {
-                w.claim_agent = cl.agent.clone()
-                w.claim_note = cl.note.clone()
-                w.claim_expires_ms = cl.expires_ms
-                w.claim_until = hemogram.util.local_stamp(cl.expires_ms)
+                wts[i].claim_agent = cl.agent.clone()
+                wts[i].claim_note = cl.note.clone()
+                wts[i].claim_expires_ms = cl.expires_ms
+                wts[i].claim_until = hemogram.util.local_stamp(cl.expires_ms)
             },
             .None => {},
         }
-        wts.push(w)
     }
     wts.sort_by { (a: WorktreeView, b: WorktreeView) -> Ordering => if a.project == b.project { b.last_active_ms.cmp(a.last_active_ms) } else { a.project.cmp(b.project) } }
     let fnds: Vec<FindingView> = findings(wts)
@@ -291,16 +305,16 @@ pub fn build(
     let n_active: u64 = 0
     let n_dirty: u64 = 0
     let n_stale: u64 = 0
-    for w in wts {
-        if w.active { n_active += 1 }
-        if w.dirty > 0u64 { n_dirty += 1 }
-        if w.stale { n_stale += 1 }
+    for i in 0..wts.len() {
+        if wts[i].active { n_active += 1 }
+        if wts[i].dirty > 0u64 { n_dirty += 1 }
+        if wts[i].stale { n_stale += 1 }
     }
     RadarDoc {
         generated_at: ctx.generated_at.clone(),
         active_minutes: cfg.active_minutes,
         stale_days: cfg.stale_days,
-        worktrees: wts,
+        worktrees: wts.clone(),
         findings: fnds,
         claims: claim_views,
         active: n_active,
