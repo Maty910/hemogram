@@ -203,17 +203,17 @@ test "basename handles trailing slashes" {
 }
 
 test "project_key lowercases the basename" {
-    assert project_key("/home/u/dev/workspace/WEB_APP") == "web_app"
+    assert project_key("/home/u/dev/workspace/APPS") == "apps"
     assert project_key("/home/u/Documents/MyVault") == "myvault"
     assert project_key("/") == "(root)"
 }
 
 test "split_worktree separates claude and opencode worktrees" {
-    let (b1, t1) = split_worktree("/repo/WEB_APP/.claude/worktrees/task-142-fix-pagination", "/repo/WEB_APP")
-    assert b1 == "/repo/WEB_APP"
+    let (b1, t1) = split_worktree("/repo/APPS/.claude/worktrees/task-142-fix-pagination", "/repo/APPS")
+    assert b1 == "/repo/APPS"
     assert t1 == "task-142-fix-pagination"
-    let (b2, t2) = split_worktree("/home/u/.local/share/opencode/worktree/abc/cosmic-orchid", "/repo/WEB_APP")
-    assert b2 == "/repo/WEB_APP"
+    let (b2, t2) = split_worktree("/home/u/.local/share/opencode/worktree/abc/cosmic-orchid", "/repo/APPS")
+    assert b2 == "/repo/APPS"
     assert t2 == "cosmic-orchid"
     let (b3, t3) = split_worktree("/repo/finance", "/repo/finance")
     assert b3 == "/repo/finance"
