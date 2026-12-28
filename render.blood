@@ -243,10 +243,44 @@ pub fn render_tasks(doc: hemogram.model.TasksDoc, st: hemogram.style.Style) -> s
     out
 }
 
+priv fn remaining_label(minutes: i64) -> str {
+    if minutes <= 0i64 { return "expired".clone() }
+    if minutes < 60i64 { return "${minutes}m" }
+    let h: i64 = minutes / 60i64
+    let m: i64 = minutes % 60i64
+    if m == 0i64 { "${h}h" } else { "${h}h ${m}m" }
+}
+
+priv fn claim_line(st: hemogram.style.Style, c: hemogram.claims.ClaimView) -> str {
+    let out: str = "  ${st.bold(c.project)}  ${st.bold_violet(c.task)}  ${st.bold_violet("@${c.agent}")}  ${st.dim("until ${c.expires} (${remaining_label(c.remaining_minutes)} left)")}"
+    if !c.note.is_empty() { out.push("  ${hemogram.util.shorten(hemogram.util.one_line(c.note), 60)}") }
+    out.push("\n")
+    out
+}
+
+/// Text for `hemogram claims`: active leases ordered by project and task.
+pub fn render_claims(doc: hemogram.claims.ClaimsDoc, st: hemogram.style.Style) -> str {
+    let out: str = "${st.bold_red("Hemogram claims")} · ${doc.generated_at} · ${doc.claims.len()} active\n"
+    if doc.claims.len() == 0 {
+        out.push("\n${st.dim("no active claims")}\n")
+        return out
+    }
+    for c in doc.claims {
+        out.push(claim_line(st, c))
+    }
+    out
+}
+
 /// Text for `hemogram worktrees`: findings first, then worktrees grouped by project.
 pub fn render_worktrees(doc: hemogram.radar.RadarDoc, st: hemogram.style.Style, now_ms: i64, limit: u64) -> str needs { std.sys.Clock } {
-    let out: str = "${st.bold("Hemogram worktrees")} · ${doc.generated_at} · active within ${doc.active_minutes}m · stale after ${doc.stale_days}d\n"
-    out.push("${doc.active} active · ${doc.dirty} dirty · ${doc.stale} stale · ${doc.findings.len()} findings\n")
+    let out: str = "${st.bold_red("Hemogram worktrees")} · ${doc.generated_at} · active within ${doc.active_minutes}m · stale after ${doc.stale_days}d\n"
+    out.push("${doc.active} active · ${doc.dirty} dirty · ${doc.stale} stale · ${doc.claims.len()} claims · ${doc.findings.len()} findings\n")
+    if doc.claims.len() > 0 {
+        out.push(st.bold_violet("\nclaims\n"))
+        for c in doc.claims {
+            out.push(claim_line(st, c))
+        }
+    }
     if doc.findings.len() > 0 {
         out.push(st.bold_yellow("\nfindings\n"))
         for f in doc.findings {
@@ -260,13 +294,17 @@ pub fn render_worktrees(doc: hemogram.radar.RadarDoc, st: hemogram.style.Style, 
         if w.project != current {
             current = w.project.clone()
             shown_in_project = 0
-            out.push("\n${st.bold("== ${w.project}")}\n")
+            out.push("\n${st.bold_violet("== ${w.project}")}\n")
         }
         shown_in_project += 1
         if shown_in_project > limit { continue }
         let marker: str = if w.active { st.bold_red("*") } else { st.dim("-") }
         out.push("  ${marker} ${st.bold(w.task)}  ${st.dim("branch ${w.branch}")}  ${runtime_tag(st, w.runtime)}  last ${hemogram.util.ago(now_ms, w.last_active_ms)}")
         if !w.agent.is_empty() { out.push("  ${st.bold(w.agent)}") }
+        if !w.claim_agent.is_empty() {
+            out.push("  ${st.bold_violet("claimed @${w.claim_agent}")}")
+            out.push(st.dim(" until ${w.claim_until}"))
+        }
         if !w.git_error.is_empty() {
             out.push("  ${st.red(w.git_error)}")
         } else if w.dirty == 0u64 {
@@ -383,13 +421,14 @@ test "renderers produce stable lines" {
 test "worktree radar renders findings and keeps colored text identical when stripped" {
     let st: hemogram.style.Style = hemogram.style.Style.plain()
     let ws: Vec<hemogram.radar.WorktreeView> = [
-        hemogram.radar.WorktreeView { project: "apps", task: "dev-342-a", branch: "feat/a", path: "/w/a", runtime: "opencode", exists: true, active: true, stale: false, last_active: "2026-12-23 15:00", last_active_ms: 1798027200000i64, agent: "odin", dirty: 2u64, staged: 1u64, unstaged: 1u64, untracked: 0u64, conflicts: 0u64, files: ["src/app.ts", "README.md"], git_error: "" },
-        hemogram.radar.WorktreeView { project: "apps", task: "cosmic-orchid", branch: "main", path: "/w/b", runtime: "claude", exists: true, active: false, stale: true, last_active: "2026-12-01 10:00", last_active_ms: 1i64, agent: "", dirty: 0u64, staged: 0u64, unstaged: 0u64, untracked: 0u64, conflicts: 0u64, files: [], git_error: "" },
+        hemogram.radar.WorktreeView { project: "apps", task: "dev-342-a", branch: "feat/a", path: "/w/a", runtime: "opencode", exists: true, active: true, stale: false, last_active: "2026-12-23 15:00", last_active_ms: 1798027200000i64, agent: "odin", dirty: 2u64, staged: 1u64, unstaged: 1u64, untracked: 0u64, conflicts: 0u64, files: ["src/app.ts", "README.md"], git_error: "", claim_agent: "odin", claim_note: "writing tests", claim_until: "2026-12-23 17:00", claim_expires_ms: 1798033200000i64 },
+        hemogram.radar.WorktreeView { project: "apps", task: "cosmic-orchid", branch: "main", path: "/w/b", runtime: "claude", exists: true, active: false, stale: true, last_active: "2026-12-01 10:00", last_active_ms: 1i64, agent: "", dirty: 0u64, staged: 0u64, unstaged: 0u64, untracked: 0u64, conflicts: 0u64, files: [], git_error: "", claim_agent: "", claim_note: "", claim_until: "", claim_expires_ms: 0i64 },
     ]
     let doc: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
         generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64,
         worktrees: ws, active: 1u64, dirty: 1u64, stale: 1u64,
         findings: [hemogram.radar.FindingView { project: "apps", kind: "same_task".clone(), a: "dev-342-a".clone(), b: "dev-342-b".clone(), detail: "both target dev-342".clone() }],
+        claims: [hemogram.claims.ClaimView { project: "apps".clone(), task: "dev-342-a".clone(), issue_key: "dev-342".clone(), agent: "odin".clone(), note: "writing tests".clone(), created: "2026-12-23 15:00".clone(), expires: "2026-12-23 17:00".clone(), created_ms: 1798027200000i64, expires_ms: 1798033200000i64, remaining_minutes: 65i64 }],
     }
     provide { std.sys.Clock.Fixed } {
         let plain: str = render_worktrees(doc, st, 1798027200000i64, 8u64)
@@ -403,8 +442,22 @@ test "worktree radar renders findings and keeps colored text identical when stri
         assert plain.contains("files: src/app.ts, README.md")
         assert plain.contains("clean")
         assert plain.contains("stale")
+        assert plain.contains("claims")
+        assert plain.contains("@odin")
+        assert plain.contains("until 2026-12-23 17:00 (1h 5m left)")
+        assert plain.contains("claimed @odin until 2026-12-23 17:00")
         let colored: str = render_worktrees(doc, hemogram.style.Style.colored(), 1798027200000i64, 8u64)
         assert has_escape(colored)
         assert hemogram.style.strip_ansi(colored) == plain
+        let cdoc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc { generated_at: "2026-12-23 15:00", claims: doc.claims.clone() }
+        let cp: str = render_claims(cdoc, st)
+        assert cp.contains("Hemogram claims")
+        assert cp.contains("1 active")
+        assert cp.contains("@odin")
+        let cc: str = render_claims(cdoc, hemogram.style.Style.colored())
+        assert has_escape(cc)
+        assert hemogram.style.strip_ansi(cc) == cp
+        let empty: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc { generated_at: "2026-12-23 15:00", claims: [] }
+        assert render_claims(empty, st).contains("no active claims")
     }
 }
