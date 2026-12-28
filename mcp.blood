@@ -1,10 +1,11 @@
 /// Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0).
-/// Framing and tool glue live here; every answer comes from the same read-only core as the CLI.
+/// Framing and tool glue live here; every answer comes from the same core as the CLI. The two
+/// claim tools write only Hemogram's own claims file, never OpenCode, Engram, the vault or git.
 namespace hemogram.mcp
 
 const PROTOCOL_VERSION: str = "2024-11-05"
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 @derive(std.Json)
 struct ToolArgs {
@@ -12,6 +13,11 @@ struct ToolArgs {
     limit: Option<i64> = .None,
     days: Option<i64> = .None,
     since: Option<i64> = .None,
+    task: Option<str> = .None,
+    agent: Option<str> = .None,
+    note: Option<str> = .None,
+    ttl_minutes: Option<i64> = .None,
+    force: Option<bool> = .None,
 }
 
 @derive(std.Json)
@@ -21,7 +27,7 @@ struct CallParams {
 }
 
 /// Static tool catalog advertised by `tools/list` (JSON Schema inputs).
-pub const TOOLS: str = r#"{"tools":[{"name":"hemogram_resume","description":"Where work stands: latest Obsidian daily note with open journal tasks, then per project its worktrees (OpenCode and Claude sessions), recent top-level sessions, Engram memories, OpenCode open todos, project notes and open vault tasks. Read-only. Use it to resume a task or before creating a worktree.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring, e.g. apps, finance."},"limit":{"type":"integer","description":"Sessions, memories, todos, notes and tasks shown per project (default 3, max 20)."}},"additionalProperties":false}},{"name":"hemogram_usage","description":"Cost, tokens and runs recorded by OpenCode per project, per agent (with its configured role) and per model over the last N days. Read-only.","inputSchema":{"type":"object","properties":{"days":{"type":"integer","description":"Window in days (default 30, 0 = all time)."}},"additionalProperties":false}},{"name":"hemogram_tasks","description":"Open markdown checkboxes from the Obsidian vault, newest dated notes first, optionally filtered by project and by notes from the last N days. Read-only.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Project key or substring matched against note paths, titles and configured folders/keywords."},"since":{"type":"integer","description":"Only tasks in notes dated within the last N days."}},"additionalProperties":false}},{"name":"hemogram_worktrees","description":"Worktree radar: for every worktree seen in OpenCode or Engram sessions, its branch, dirty/staged/unstaged/untracked counts and changed paths (read with Blood\u0027s pure local git reader, no git binary), plus collision findings within a project: overlap (shared dirty paths) and same_task (two worktrees aimed at the same issue key), and stale dirty worktrees. Read-only. Call it before creating or resuming a worktree.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring."}},"additionalProperties":false}},{"name":"hemogram_health","description":"Source health: OpenCode database size and free pages, Engram store size and review-due count, vault notes and latest daily note, plus warnings. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]}"#
+pub const TOOLS: str = r#"{"tools":[{"name":"hemogram_resume","description":"Where work stands: latest Obsidian daily note with open journal tasks, then per project its worktrees (OpenCode and Claude sessions), recent top-level sessions, Engram memories, OpenCode open todos, project notes and open vault tasks. Read-only. Use it to resume a task or before creating a worktree.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring, e.g. apps, finance."},"limit":{"type":"integer","description":"Sessions, memories, todos, notes and tasks shown per project (default 3, max 20)."}},"additionalProperties":false}},{"name":"hemogram_usage","description":"Cost, tokens and runs recorded by OpenCode per project, per agent (with its configured role) and per model over the last N days. Read-only.","inputSchema":{"type":"object","properties":{"days":{"type":"integer","description":"Window in days (default 30, 0 = all time)."}},"additionalProperties":false}},{"name":"hemogram_tasks","description":"Open markdown checkboxes from the Obsidian vault, newest dated notes first, optionally filtered by project and by notes from the last N days. Read-only.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Project key or substring matched against note paths, titles and configured folders/keywords."},"since":{"type":"integer","description":"Only tasks in notes dated within the last N days."}},"additionalProperties":false}},{"name":"hemogram_worktrees","description":"Worktree radar: for every worktree seen in OpenCode or Engram sessions, its branch, dirty/staged/unstaged/untracked counts and changed paths (read with Blood's pure local git reader, no git binary), plus collision findings within a project (overlap: shared dirty paths; same_task: two worktrees aimed at the same issue key), stale dirty worktrees and active claims (claimed by whom until when). Read-only. Call it before creating or resuming a worktree.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring."}},"additionalProperties":false}},{"name":"hemogram_claims","description":"List active worktree claims (leases) from Hemogram's own state file, optionally filtered by project. Each claim reserves a task or issue key for one agent until it expires. Read-only.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Filter: lowercase project key or substring."}},"additionalProperties":false}},{"name":"hemogram_claim","description":"Reserve a task or issue key for one agent so other agents see it before opening or resuming a worktree. Writes only Hemogram's own claims file (~/.local/state/hemogram/claims.json) \u2014 never OpenCode, Engram, the vault or git. Refuses when another agent holds a live claim on the same task or issue key unless force is true (then it replaces it); claiming as the same agent renews the lease.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Project key, e.g. apps."},"task":{"type":"string","description":"Task or worktree slug, e.g. dev-342-fix. Matching uses the shared issue key (dev-342)."},"agent":{"type":"string","description":"Who holds the claim, e.g. odin or thor."},"note":{"type":"string","description":"Optional short note (branch, PR, plan)."},"ttl_minutes":{"type":"integer","description":"Lease length in minutes (default from config: 240)."},"force":{"type":"boolean","description":"Replace a live claim held by another agent."}},"required":["project","task"],"additionalProperties":false}},{"name":"hemogram_release","description":"Release active claims for a task or issue key in a project: only that agent's claim when agent is given, any holder otherwise. Writes only Hemogram's own claims file.","inputSchema":{"type":"object","properties":{"project":{"type":"string","description":"Project key."},"task":{"type":"string","description":"Task or worktree slug; matching uses the shared issue key."},"agent":{"type":"string","description":"Only release this agent's claim; omit to release any holder."}},"required":["project","task"],"additionalProperties":false}},{"name":"hemogram_health","description":"Source health: OpenCode database size and free pages, Engram store size and review-due count, vault notes and latest daily note, plus warnings. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]}"#
 
 pub struct Mcp {
     pub version: str,
@@ -65,7 +71,7 @@ struct Reply {
 }
 
 fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let args: ToolArgs = params.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None }
+    let args: ToolArgs = params.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None, task: .None, agent: .None, note: .None, ttl_minutes: .None, force: .None }
     let project: str = args.project ?? ""
     let cfg: hemogram.config.Config = hemogram.config.load_config()
 
@@ -103,11 +109,63 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
         if !oc.ok { return Reply { text: "opencode is unavailable: ${oc.error}", is_error: true } }
         let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
-        let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx)
-        if doc.worktrees.len() == 0 {
+        let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+        let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims)
+        if doc.worktrees.len() == 0 && doc.claims.len() == 0 {
             return Reply { text: "No worktrees found for '${project}'.", is_error: false }
         }
         return Reply { text: hemogram.render.render_worktrees(doc, hemogram.style.Style.plain(), ctx.now_ms, 12u64), is_error: false }
+    }
+    if params.name == "hemogram_claims" {
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(project, 3)
+        let all: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+        let doc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc {
+            generated_at: ctx.generated_at.clone(),
+            claims: hemogram.claims.views(all, ctx.now_ms, project),
+        }
+        return Reply { text: hemogram.render.render_claims(doc, hemogram.style.Style.plain()), is_error: false }
+    }
+    if params.name == "hemogram_claim" {
+        let task: str = args.task ?? ""
+        if project.is_empty() || task.is_empty() {
+            return Reply { text: "hemogram_claim needs project and task.", is_error: true }
+        }
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
+        let path: str = hemogram.claims.file_path(cfg)
+        let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
+        let agent: str = args.agent ?? ""
+        let note: str = args.note ?? ""
+        let force: bool = args.force ?? false
+        let ttl_arg: i64 = args.ttl_minutes ?? 0i64
+        let ttl: i64 = if ttl_arg > 0i64 { ttl_arg } else { cfg.claim_ttl_minutes }
+        let res: hemogram.claims.ClaimResult = hemogram.claims.add(existing, project.clone(), task.clone(), agent.clone(), note.clone(), ctx.now_ms, ttl * 60_000i64, force)
+        if !res.ok {
+            return Reply { text: "Claim refused: ${res.detail}", is_error: true }
+        }
+        if !hemogram.claims.save(path, res.claims.clone()) {
+            return Reply { text: "Cannot write ${path}", is_error: true }
+        }
+        let fresh: hemogram.claims.Claim = res.claim ?? hemogram.claims.Claim { project: project.clone(), task: task.clone(), agent: agent.clone(), note: note.clone(), created_ms: ctx.now_ms, expires_ms: ctx.now_ms }
+        let until: str = hemogram.util.local_stamp(fresh.expires_ms)
+        return Reply { text: "Claimed ${fresh.project}/${fresh.task} for @${fresh.agent} until ${until} (${ttl} min).", is_error: false }
+    }
+    if params.name == "hemogram_release" {
+        let task: str = args.task ?? ""
+        if project.is_empty() || task.is_empty() {
+            return Reply { text: "hemogram_release needs project and task.", is_error: true }
+        }
+        let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
+        let path: str = hemogram.claims.file_path(cfg)
+        let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
+        let agent: str = args.agent ?? ""
+        let (kept, removed) = hemogram.claims.remove(existing, project.clone(), task.clone(), agent.clone(), ctx.now_ms)
+        if removed == 0u64 {
+            return Reply { text: "No matching claim for ${project}/${task}.", is_error: true }
+        }
+        if !hemogram.claims.save(path, kept) {
+            return Reply { text: "Cannot write ${path}", is_error: true }
+        }
+        return Reply { text: "Released ${removed} claim(s) for ${project}/${task}.", is_error: false }
     }
     if params.name == "hemogram_health" {
         let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3)
@@ -119,7 +177,7 @@ fn run_tool(params: CallParams) -> Reply needs { std.sys.Fs, std.sys.Env, std.sy
         let doc: hemogram.model.HealthDoc = hemogram.core.build_health(oc, en, vd, cfg, oc_stats, en_stats, ctx)
         return Reply { text: hemogram.render.render_health(doc, hemogram.style.Style.plain()), is_error: false }
     }
-    Reply { text: "Unknown tool '${params.name}'. Available: hemogram_resume, hemogram_usage, hemogram_tasks, hemogram_health.", is_error: true }
+    Reply { text: "Unknown tool '${params.name}'. Available: hemogram_resume, hemogram_usage, hemogram_tasks, hemogram_worktrees, hemogram_claims, hemogram_claim, hemogram_release, hemogram_health.", is_error: true }
 }
 
 priv fn clamp_limit(v: Option<i64>) -> u64 {
@@ -232,6 +290,9 @@ test "mcp initialize, tools/list and notifications" {
     assert listed.contains("hemogram_usage")
     assert listed.contains("hemogram_tasks")
     assert listed.contains("hemogram_worktrees")
+    assert listed.contains("hemogram_claims")
+    assert listed.contains("hemogram_claim")
+    assert listed.contains("hemogram_release")
     assert listed.contains("hemogram_health")
     let note: Option<str> = server.handle_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
     assert note.is_none()
@@ -242,7 +303,7 @@ test "mcp initialize, tools/list and notifications" {
 
 test "args decode with optional fields omitted" {
     let p: CallParams = std.json.decode<CallParams>(r#"{"name":"hemogram_resume","arguments":{"project":"finance"}}"#)?
-    let a: ToolArgs = p.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None }
+    let a: ToolArgs = p.arguments ?? ToolArgs { project: .None, limit: .None, days: .None, since: .None, task: .None, agent: .None, note: .None, ttl_minutes: .None, force: .None }
     assert (a.project ?? "") == "finance"
     assert clamp_limit(a.limit) == 3
     assert clamp_limit(.Some(0)) == 1
