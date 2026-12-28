@@ -316,8 +316,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     let lines: Vec<TuiLine> = if s.view == 1u8 { radar_lines(s) } else { project_lines(s) }
     let top: u32 = if s.view == 1u8 { s.radar_top.to_u32() } else { s.detail_top.to_u32() }
     let sel: Option<hemogram.model.ProjectResume> = selected_project(s)
-    let title_name: str = if sel is .Some(p) { (sel ?? p_default()).project.clone() } else { "no projects".clone() }
-    let title_base: str = if sel is .Some(p) { (sel ?? p_default()).base.clone() } else { "".clone() }
+    let chosen: hemogram.model.ProjectResume = sel ?? p_default()
+    let title_name: str = if chosen.project.is_empty() { "no projects".clone() } else { chosen.project.clone() }
+    let title_base: str = chosen.base.clone()
 
     v.col_keyed("root", width: .Fill, height: .Fill) { v =>
         v.row_keyed("header", width: .Fill, height: .fixed(1), padding: .x(2), gap: 2, background: c_panel()) { v =>
