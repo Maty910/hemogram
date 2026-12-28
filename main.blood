@@ -2,15 +2,19 @@
 /// short-lived worktree claims stored in Hemogram's own state directory.
 namespace hemogram
 
-const VERSION: str = "0.4.1"
+const VERSION: str = "0.5.0"
 
-const HELP: str = r#"hemogram 0.4.1 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.5.0 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
       Where work stands: journal, worktrees, sessions, memories, todos, notes.
   hemogram brief [--project P] [--limit N]
       Markdown context pack to paste into an agent session.
+  hemogram focus [QUERY] [--project P] [--limit N] [--brief] [--json | --jsonl]
+      Focused context for a query and/or project: active claims and worktrees, ranked
+      Engram memories (full-text search), open todos/tasks, sessions and notes.
+      --brief prints plain Markdown for a session-start hook.
   hemogram usage [--days N] [--json | --jsonl]
       Cost, tokens and runs per project, agent and model (default: 30 days, 0 = all).
   hemogram tasks [--project P] [--since N] [--json | --jsonl]
@@ -83,10 +87,12 @@ struct Opts {
     note: str,
     ttl_minutes: i64,
     force: bool,
+    query: str,
+    brief: bool,
 }
 
 fn Opts.default() -> Opts {
-    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
 }
 
 priv fn valid_color(mode: str) -> bool {
@@ -103,6 +109,46 @@ priv fn write_out(s: str) -> () needs { std.sys.Stdio } {
 
 priv fn write_err(s: str) -> () needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(s)
+}
+
+/// Reads the three sources while the spinner advances from one source to the next.
+priv fn load_sources_with_progress(
+    cfg: hemogram.config.Config,
+    ctx: hemogram.core.Ctx,
+    mut sp: hemogram.progress.Spinner,
+) -> (hemogram.opencode.OcData, hemogram.engram.EngData, hemogram.vault.VaultData) needs { std.sys.Fs, std.sys.Stdio } {
+    let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+    hemogram.progress.step(mut sp, "reading sources", "Engram")
+    let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+    hemogram.progress.step(mut sp, "reading sources", "Obsidian")
+    let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+    (oc, en, vd)
+}
+
+/// Scans worktree candidates one by one, updating the spinner with `n / total` progress.
+priv fn radar_with_spinner(
+    mut sp: hemogram.progress.Spinner,
+    cfg: hemogram.config.Config,
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    ctx: hemogram.core.Ctx,
+    claims: Vec<hemogram.claims.Claim>,
+) -> hemogram.radar.RadarDoc needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let cands: Vec<hemogram.radar.Candidate> = hemogram.radar.filter_candidates(hemogram.radar.candidates(oc, en), ctx.filter.clone())
+    let total: u64 = cands.len()
+    let wts: Vec<hemogram.radar.WorktreeView> = []
+    if total == 0u64 {
+        hemogram.progress.step(mut sp, "scanning worktrees", "nothing recorded yet")
+    } else {
+        hemogram.progress.step(mut sp, "scanning worktrees", "0 / ${total}")
+    }
+    let done: u64 = 0u64
+    for c in cands {
+        wts.push(hemogram.radar.scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
+        done += 1u64
+        hemogram.progress.step(mut sp, "scanning worktrees", "${done} / ${total}")
+    }
+    hemogram.radar.finish(cfg, ctx, claims, mut wts)
 }
 
 priv fn parse_int(s: str) -> Option<i64> {
@@ -224,10 +270,20 @@ fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
             i += 1
             continue
         }
+        if w == "--brief" {
+            o.brief = true
+            i += 1
+            continue
+        }
         if !w.starts_with("-") {
             let c0: str = words[0].clone()
             if (c0 == "claim" || c0 == "release") && o.task.is_empty() {
                 o.task = w.clone()
+                i += 1
+                continue
+            }
+            if c0 == "focus" {
+                if o.query.is_empty() { o.query = w.clone() } else { o.query = "${o.query} ${w}" }
                 i += 1
                 continue
             }
@@ -293,6 +349,11 @@ test "parse_opts reads values and rejects unknown flags" {
     assert t.is_err()
     let u: Result<Opts, str> = parse_opts(["claim", "x", "y", "--project", "apps"], move Opts.default())
     assert u.is_err()
+    let fo: Opts = match parse_opts(["focus", "auth", "token", "--project", "apps", "--limit", "4", "--brief"], move Opts.default()) { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert fo.query == "auth token"
+    assert fo.project == "apps"
+    assert fo.limit == 4
+    assert fo.brief
 }
 
 pub fn main() -> u8 {
@@ -325,9 +386,11 @@ pub fn main() -> u8 {
         }
 
         let defaults: Opts = if cmd == "usage" {
-            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
         } else if cmd == "worktrees" {
-            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
+            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+        } else if cmd == "focus" {
+            Opts { project: "", limit: 5, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
         } else {
             Opts.default()
         }
@@ -346,16 +409,18 @@ pub fn main() -> u8 {
         }
 
         if cmd == "resume" || cmd == "brief" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading sources", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
-            let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
-            let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
-            let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+            let (oc, en, vd) = load_sources_with_progress(cfg, ctx, mut sp)
+            hemogram.progress.step(mut sp, "building resume", "")
             let doc: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
             if !o.project.is_empty() && doc.projects.len() == 0 {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: no project matches '${o.project}'")
                 return 1u8
             }
+            hemogram.progress.finish(mut sp)
             if o.jsonl {
                 for p in doc.projects {
                     write_json(std.json.encode<hemogram.model.ProjectResume>(p))
@@ -375,15 +440,58 @@ pub fn main() -> u8 {
             return 0u8
         }
 
+        if cmd == "focus" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading sources", "OpenCode")
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), 3u64)
+            let (oc, en, vd) = load_sources_with_progress(cfg, ctx, mut sp)
+            hemogram.progress.step(mut sp, "building focus", "")
+            let resume: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc.clone(), en.clone(), vd.clone(), cfg, ctx.clone())
+            if !o.project.is_empty() && resume.projects.len() == 0 {
+                hemogram.progress.finish(mut sp)
+                write_err("hemogram: no project matches '${o.project}'")
+                return 1u8
+            }
+            let raw_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+            let radar_doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc.clone(), en.clone(), ctx.clone(), raw_claims.clone())
+            if o.query.is_empty() {
+                hemogram.progress.step(mut sp, "ranking focus", "")
+            } else {
+                hemogram.progress.step(mut sp, "searching Engram", hemogram.util.shorten(hemogram.util.one_line(o.query.clone()), 48u64))
+            }
+            let active_views: Vec<hemogram.claims.ClaimView> = hemogram.claims.views(raw_claims, ctx.now_ms, o.project.clone())
+            let search: hemogram.engram.EngSearch = if o.query.is_empty() {
+                hemogram.engram.no_search()
+            } else {
+                hemogram.engram.search(cfg, o.query.clone(), o.project.clone(), ctx.now_utc.clone(), o.limit * 4u64)
+            }
+            let doc: hemogram.model.FocusDoc = hemogram.focus.build(oc, en, search, vd, resume, radar_doc, active_views, cfg, ctx, o.query.clone(), o.project.clone(), o.limit)
+            hemogram.progress.finish(mut sp)
+            if o.json || o.jsonl {
+                write_json(std.json.encode<hemogram.model.FocusDoc>(doc))
+                return 0u8
+            }
+            if o.brief {
+                write_out(hemogram.render.render_focus_brief(doc))
+                return 0u8
+            }
+            write_out(hemogram.render.render_focus(doc, hemogram.style.resolve(o.color.clone())))
+            return 0u8
+        }
+
         if cmd == "usage" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading usage", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
             let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
             if !oc.ok {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: opencode is unavailable: ${oc.error}")
                 return 1u8
             }
+            hemogram.progress.step(mut sp, "building usage", "")
             let doc: hemogram.model.UsageDoc = hemogram.core.build_usage(oc, cfg, ctx, o.days)
+            hemogram.progress.finish(mut sp)
             if o.jsonl {
                 for p in doc.projects {
                     write_json(std.json.encode<hemogram.model.UsageProject>(p))
@@ -399,14 +507,18 @@ pub fn main() -> u8 {
         }
 
         if cmd == "tasks" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading tasks", "Obsidian")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
             let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
             if !vd.ok {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: vault is unavailable: ${vd.error}")
                 return 1u8
             }
+            hemogram.progress.step(mut sp, "building tasks", "")
             let doc: hemogram.model.TasksDoc = hemogram.core.build_tasks(vd, cfg, ctx, o.since)
+            hemogram.progress.finish(mut sp)
             if o.jsonl {
                 for t in doc.tasks {
                     write_json(std.json.encode<hemogram.model.TaskView>(t))
@@ -426,16 +538,20 @@ pub fn main() -> u8 {
         }
 
         if cmd == "worktrees" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading sources", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
             let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
             if !oc.ok {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: opencode is unavailable: ${oc.error}")
                 return 1u8
             }
+            hemogram.progress.step(mut sp, "reading sources", "Engram")
             let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
             let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-            let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims)
+            let doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc, en, ctx.clone(), active_claims)
+            hemogram.progress.finish(mut sp)
             if o.jsonl {
                 for w in doc.worktrees {
                     write_json(std.json.encode<hemogram.radar.WorktreeView>(w))
@@ -452,13 +568,16 @@ pub fn main() -> u8 {
         }
 
         if cmd == "claims" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("reading claims", "claims.json")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
             let all: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+            hemogram.progress.step(mut sp, "building claims", "")
             let doc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc {
                 generated_at: ctx.generated_at.clone(),
                 claims: hemogram.claims.views(all, ctx.now_ms, o.project.clone()),
             }
+            hemogram.progress.finish(mut sp)
             if o.json || o.jsonl {
                 write_json(std.json.encode<hemogram.claims.ClaimsDoc>(doc))
                 return 0u8
@@ -479,19 +598,24 @@ pub fn main() -> u8 {
                 write_err("hemogram: claim needs --project P")
                 return 2u8
             }
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("claiming", "${o.project}/${o.task}")
             let path: str = hemogram.claims.file_path(cfg)
             let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
             let ttl: i64 = if o.ttl_minutes > 0i64 { o.ttl_minutes } else { cfg.claim_ttl_minutes }
             let res: hemogram.claims.ClaimResult = hemogram.claims.add(existing, o.project.clone(), o.task.clone(), o.agent.clone(), o.note.clone(), ctx.now_ms, ttl * 60_000i64, o.force)
             if !res.ok {
+                hemogram.progress.finish(mut sp)
                 if o.json { write_json(std.json.encode<hemogram.claims.ClaimResult>(res.clone())) }
                 write_err("hemogram: ${res.detail}")
                 return 1u8
             }
+            hemogram.progress.step(mut sp, "saving claim", "claims.json")
             if !hemogram.claims.save(path, res.claims.clone()) {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: cannot write ${path}")
                 return 1u8
             }
+            hemogram.progress.finish(mut sp)
             if o.json || o.jsonl {
                 write_json(std.json.encode<hemogram.claims.ClaimResult>(res))
                 return 0u8
@@ -517,17 +641,22 @@ pub fn main() -> u8 {
                 write_err("hemogram: release needs --project P")
                 return 2u8
             }
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("releasing", "${o.project}/${o.task}")
             let path: str = hemogram.claims.file_path(cfg)
             let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
             let (kept, removed) = hemogram.claims.remove(existing, o.project.clone(), o.task.clone(), o.agent.clone(), ctx.now_ms)
             if removed == 0u64 {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: no matching claim for ${o.project}/${o.task}")
                 return 1u8
             }
+            hemogram.progress.step(mut sp, "updating claims", "claims.json")
             if !hemogram.claims.save(path, kept.clone()) {
+                hemogram.progress.finish(mut sp)
                 write_err("hemogram: cannot write ${path}")
                 return 1u8
             }
+            hemogram.progress.finish(mut sp)
             if o.json || o.jsonl {
                 let doc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc { generated_at: ctx.generated_at.clone(), claims: hemogram.claims.views(kept, ctx.now_ms, "") }
                 write_json(std.json.encode<hemogram.claims.ClaimsDoc>(doc))
@@ -539,14 +668,20 @@ pub fn main() -> u8 {
         }
 
         if cmd == "health" {
+            let sp: hemogram.progress.Spinner = hemogram.progress.start("checking health", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
             let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+            hemogram.progress.step(mut sp, "checking health", "Engram")
             let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+            hemogram.progress.step(mut sp, "checking health", "Obsidian")
             let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+            hemogram.progress.step(mut sp, "checking health", "databases")
             let oc_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.opencode_db)
             let en_stats: hemogram.core.DbStats = hemogram.core.file_stats(cfg.engram_db)
+            hemogram.progress.step(mut sp, "summarizing health", "")
             let doc: hemogram.model.HealthDoc = hemogram.core.build_health(oc, en, vd, cfg, oc_stats, en_stats, ctx)
+            hemogram.progress.finish(mut sp)
             if o.json || o.jsonl {
                 write_json(std.json.encode<hemogram.model.HealthDoc>(doc))
                 return 0u8

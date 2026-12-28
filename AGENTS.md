@@ -32,8 +32,10 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 ## Map
 
 `opencode.blood` / `engram.blood` / `vault.blood` adapters → `config.blood` (defaults, TOML, rules)
-→ `core.blood` (view builders) → `model.blood` (`@derive(std.Json)` views) → `render.blood` (text, takes a
-`style.Style`) and `mcp.blood` (JSON-RPC/stdio). `style.blood` holds the ANSI palette and
+→ `core.blood` (view builders) and `focus.blood` (ranked context for `hemogram focus`) → `model.blood`
+(`@derive(std.Json)` views) → `render.blood` (text, takes a `style.Style`) and `mcp.blood`
+(JSON-RPC/stdio). `engram.blood` also has a read-only trigram FTS5 search over `observations_fts`
+(quoted terms, substring fallback) used by focus; Engram stays read-only. `style.blood` holds the ANSI palette and
 `resolve` (`--color`, TTY, `NO_COLOR`, `TERM=dumb`); JSON, JSONL, MCP and `brief` are always
 plain. `radar.blood` is the read-only worktree radar (`hemogram worktrees`): it merges OpenCode
 and Engram worktree candidates and reads branch + dirty status with Blood's pure `pkg/git`
@@ -41,8 +43,12 @@ library (no git binary, no index writes). `claims.blood` stores short-lived leas
 `<state_dir>/claims.json` (issue-key matching, conflict/force, atomic save); `radar.blood` shows
 claims and `mcp.blood` exposes `hemogram_claims`, `hemogram_claim` and `hemogram_release`.
 `tui_screen.blood` is `hemogram tui` on `pkg/tui` (dep declared in `package.blood`, needs the
-`terminal` grants): project sidebar + detail and a radar view, redrawn from the same documents;
-its keys/drawing are tested headlessly with `tui.TestApp`. `main.blood` parses flags and dispatches.
+`terminal` grants): project sidebar + detail, radar view and focus view, redrawn from the same
+documents; its keys/drawing are tested headlessly with `tui.TestApp`. `main.blood` parses flags and
+dispatches. `focus --brief` is the plain-Markdown session-start context pack; MCP exposes
+`hemogram_focus` alongside the resume/tasks/worktrees/claims/health tools. `progress.blood` is the
+stderr-only CLI loading spinner (silent when stderr is not a TTY, under `TERM=dumb` or with
+`HEMOGRAM_NO_SPINNER=1`).
 
 ## Known limits
 

@@ -11,11 +11,13 @@ pub enum Msg {
 pub struct State {
     pub resume: hemogram.model.ResumeDoc,
     pub radar: hemogram.radar.RadarDoc,
+    pub focus: Vec<hemogram.model.FocusDoc>,
     pub roles: Vec<(str, str)>,
     pub view: u8,
     pub selected: u64,
     pub detail_top: u64,
     pub radar_top: u64,
+    pub focus_top: u64,
     pub msg: str,
 }
 
@@ -91,6 +93,42 @@ priv fn selected_project(s: State) -> Option<hemogram.model.ProjectResume> {
     if s.resume.projects.len() == 0u64 { return .None }
     let idx: u64 = std.num.min(s.selected, s.resume.projects.len() - 1u64)
     .Some(s.resume.projects[idx].clone())
+}
+
+priv fn selected_focus(s: State) -> Option<hemogram.model.FocusDoc> {
+    if s.focus.len() == 0u64 { return .None }
+    let idx: u64 = std.num.min(s.selected, s.focus.len() - 1u64)
+    .Some(s.focus[idx].clone())
+}
+
+/// Builds one project-focused document per project (no query) for the TUI focus view.
+pub fn build_focus_docs(
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    vd: hemogram.vault.VaultData,
+    resume: hemogram.model.ResumeDoc,
+    radar: hemogram.radar.RadarDoc,
+    active_claims: Vec<hemogram.claims.Claim>,
+    cfg: hemogram.config.Config,
+    ctx: hemogram.core.Ctx,
+) -> Vec<hemogram.model.FocusDoc> needs { std.sys.Clock } {
+    let out: Vec<hemogram.model.FocusDoc> = []
+    let claim_views: Vec<hemogram.claims.ClaimView> = hemogram.claims.views(active_claims, ctx.now_ms, "")
+    for p in resume.projects.clone() {
+        let mini: hemogram.model.ResumeDoc = hemogram.model.ResumeDoc {
+            generated_at: resume.generated_at.clone(),
+            today: resume.today.clone(),
+            sources: resume.sources.clone(),
+            daily: resume.daily.clone(),
+            projects: [p.clone()],
+        }
+        let doc: hemogram.model.FocusDoc = hemogram.focus.build(
+            oc.clone(), en.clone(), hemogram.engram.no_search(), vd.clone(), mini, radar.clone(),
+            claim_views.clone(), cfg, ctx.clone(), "", p.project.clone(), 5u64,
+        )
+        out.push(doc)
+    }
+    out
 }
 
 /// Compact counts shown under a project name in the sidebar.
@@ -311,10 +349,109 @@ pub fn radar_lines(s: State) -> Vec<TuiLine> {
     out
 }
 
+/// Focus view for the selected project: active claims/worktrees, memories, todos, tasks,
+/// sessions and notes, with folded counts for everything trimmed.
+pub fn focus_lines(s: State) -> Vec<TuiLine> {
+    let out: Vec<TuiLine> = []
+    let found: Option<hemogram.model.FocusDoc> = selected_focus(s)
+    if found is .None {
+        push_blank(mut out)
+        out.push(line("No focus loaded yet.", 1))
+        return out
+    }
+    let doc: hemogram.model.FocusDoc = found ?? hemogram.model.FocusDoc {
+        generated_at: "".clone(), project: "".clone(), query: "".clone(), sources: [], claims: [], worktrees: [],
+        memories: [], todos: [], tasks: [], sessions: [], notes: [],
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64 },
+    }
+    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
+    if !any {
+        push_blank(mut out)
+        out.push(line("Nothing in focus for this project.", 1))
+        return out
+    }
+    if doc.claims.len() > 0u64 || doc.hidden.claims > 0u64 {
+        push_section(mut out, "ACTIVE CLAIMS")
+        for c in doc.claims {
+            let note: str = if c.note.is_empty() { "".clone() } else { "    ${hemogram.util.one_line(c.note)}" }
+            out.push(line("  ${c.task}    @${c.agent}    until ${c.expires}    ${c.remaining_minutes}m${note}", 8u8))
+        }
+        if doc.hidden.claims > 0u64 { out.push(line("  +${doc.hidden.claims} hidden", 1)) }
+    }
+    if doc.worktrees.len() > 0u64 || doc.hidden.worktrees > 0u64 {
+        push_section(mut out, "WORKTREES")
+        for w in doc.worktrees {
+            let marker: str = if w.active { "*" } else { "-" }
+            let status: str = if !w.git_error.is_empty() { w.git_error.clone() } else if w.dirty == 0u64 { "clean".clone() } else { "dirty ${w.dirty}" }
+            out.push(line("  ${marker} ${w.task}    ${status}    branch ${w.branch}", 0u8))
+            let l2: str = ""
+            if !w.agent.is_empty() { l2.push("${w.agent}") }
+            if !w.claim_agent.is_empty() {
+                if l2.len() > 0u64 { l2.push("    ") }
+                l2.push("claimed @${w.claim_agent}")
+            }
+            if w.stale {
+                if l2.len() > 0u64 { l2.push("    ") }
+                l2.push("stale")
+            }
+            if l2.len() > 0u64 { out.push(line("      ${l2}", 1)) }
+        }
+        if doc.hidden.worktrees > 0u64 { out.push(line("  +${doc.hidden.worktrees} hidden", 1)) }
+    }
+    if doc.memories.len() > 0u64 || doc.hidden.memories > 0u64 {
+        push_section(mut out, "MEMORY (Engram)")
+        for m in doc.memories {
+            let marker: str = if m.due { "!" } else { "-" }
+            let tone: u8 = if m.due { 9u8 } else { 0u8 }
+            out.push(line("  ${marker} [${m.kind}] ${m.title}", tone))
+            let sub: str = "${m.project} · ${m.updated}"
+            if !m.topic_key.is_empty() { sub.push(" · ${m.topic_key}") }
+            if m.due { sub.push(" · review due") }
+            out.push(line("      ${sub}", 1))
+        }
+        if doc.hidden.memories > 0u64 { out.push(line("  +${doc.hidden.memories} hidden", 1)) }
+    }
+    if doc.todos.len() > 0u64 || doc.hidden.todos > 0u64 {
+        push_section(mut out, "OPENCODE TODOS")
+        for t in doc.todos {
+            out.push(line("  - [ ] ${t.text}", 0u8))
+            let sub: str = "      ${t.context} ${t.tags}"
+            out.push(line(sub, 1))
+        }
+        if doc.hidden.todos > 0u64 { out.push(line("  +${doc.hidden.todos} hidden", 1)) }
+    }
+    if doc.tasks.len() > 0u64 || doc.hidden.tasks > 0u64 {
+        push_section(mut out, "VAULT TASKS")
+        for t in doc.tasks {
+            out.push(line("  - [ ] ${t.text}  ${t.tags}", 0u8))
+            let sub: str = "      [[${hemogram.vault.note_title(t.context.clone())}]] ${t.date}"
+            out.push(line(sub, 1))
+        }
+        if doc.hidden.tasks > 0u64 { out.push(line("  +${doc.hidden.tasks} hidden", 1)) }
+    }
+    if doc.sessions.len() > 0u64 || doc.hidden.sessions > 0u64 {
+        push_section(mut out, "RECENT SESSIONS")
+        for s in doc.sessions {
+            out.push(line("  ${s.title}", 0u8))
+            out.push(line("      ${s.agent} · ${s.updated} · ${s.worktree}", 1))
+        }
+        if doc.hidden.sessions > 0u64 { out.push(line("  +${doc.hidden.sessions} hidden", 1)) }
+    }
+    if doc.notes.len() > 0u64 || doc.hidden.notes > 0u64 {
+        push_section(mut out, "NOTES")
+        for n in doc.notes {
+            out.push(line("  [[${n.title}]]  ${n.open_tasks} open", 0u8))
+            out.push(line("      ${n.note} ${n.date}", 1))
+        }
+        if doc.hidden.notes > 0u64 { out.push(line("  +${doc.hidden.notes} hidden", 1)) }
+    }
+    out
+}
+
 // ------------------------------------------------------------------ drawing
 pub fn draw(mut s: State, mut v: tui.View<Msg>) {
-    let lines: Vec<TuiLine> = if s.view == 1u8 { radar_lines(s) } else { project_lines(s) }
-    let top: u32 = if s.view == 1u8 { s.radar_top.to_u32() } else { s.detail_top.to_u32() }
+    let lines: Vec<TuiLine> = if s.view == 1u8 { radar_lines(s) } else if s.view == 2u8 { focus_lines(s) } else { project_lines(s) }
+    let top: u32 = if s.view == 1u8 { s.radar_top.to_u32() } else if s.view == 2u8 { s.focus_top.to_u32() } else { s.detail_top.to_u32() }
     let sel: Option<hemogram.model.ProjectResume> = selected_project(s)
     let chosen: hemogram.model.ProjectResume = sel ?? p_default()
     let title_name: str = if chosen.project.is_empty() { "no projects".clone() } else { chosen.project.clone() }
@@ -326,9 +463,15 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             if s.view == 0u8 {
                 v.text("projects", foreground: c_violet(), bold: true, underline: true)
                 v.text("radar", foreground: c_dim())
-            } else {
+                v.text("focus", foreground: c_dim())
+            } else if s.view == 1u8 {
                 v.text("projects", foreground: c_dim())
                 v.text("radar", foreground: c_violet(), bold: true, underline: true)
+                v.text("focus", foreground: c_dim())
+            } else {
+                v.text("projects", foreground: c_dim())
+                v.text("radar", foreground: c_dim())
+                v.text("focus", foreground: c_violet(), bold: true, underline: true)
             }
             v.spacer(.Fill, .fixed(1))
             v.text(s.resume.generated_at.clone(), foreground: c_dim())
@@ -371,7 +514,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                         }
                     }
                 }
-            } else {
+            } else if s.view == 1u8 {
                 v.col_keyed("radar-panel", width: .Fill, height: .Fill, padding: .xy(2, 1), background: c_panel(), border: .Rounded, border_color: c_border()) { v =>
                     v.row_keyed("radar-title", width: .Fill, height: .fixed(1), gap: 2) { v =>
                         v.text("◆ WORKTREE RADAR", foreground: c_red(), bold: true)
@@ -380,6 +523,22 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                     }
                     v.spacer(.Fill, .fixed(1))
                     v.scroll("radar", width: .Fill, height: .Fill, offset_y: top, scrollbar: false) { v =>
+                        for i in 0..lines.len() {
+                            let ln: TuiLine = lines[i].clone()
+                            draw_tone(mut v, ln.text, ln.tone)
+                        }
+                    }
+                }
+            } else {
+                v.col_keyed("focus-panel", width: .Fill, height: .Fill, padding: .xy(2, 1), background: c_panel(), border: .Rounded, border_color: c_border()) { v =>
+                    v.row_keyed("focus-title", width: .Fill, height: .fixed(1), gap: 2) { v =>
+                        v.text("◆ FOCUS", foreground: c_violet(), bold: true)
+                        if !title_name.is_empty() { v.text(title_name.clone(), foreground: c_text()) }
+                        v.spacer(.Fill, .fixed(1))
+                        v.text(s.resume.generated_at.clone(), foreground: c_dim())
+                    }
+                    v.spacer(.Fill, .fixed(1))
+                    v.scroll("focus", width: .Fill, height: .Fill, offset_y: top, scrollbar: false) { v =>
                         for i in 0..lines.len() {
                             let ln: TuiLine = lines[i].clone()
                             draw_tone(mut v, ln.text, ln.tone)
@@ -396,7 +555,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             v.text("scroll", foreground: c_dim())
             v.text("home/end", foreground: c_violet(), bold: true)
             v.text("top/bottom", foreground: c_dim())
-            v.text("tab", foreground: c_violet(), bold: true)
+            v.text("tab/1-3", foreground: c_violet(), bold: true)
             v.text("view", foreground: c_dim())
             v.text("r", foreground: c_violet(), bold: true)
             v.text("refresh", foreground: c_dim())
@@ -430,7 +589,7 @@ priv fn is_ctrl_c(ev: terminal.Event) -> bool {
 }
 
 priv fn max_scroll(s: State) -> u64 {
-    let n: u64 = if s.view == 1u8 { radar_lines(s).len() } else { project_lines(s).len() }
+    let n: u64 = if s.view == 1u8 { radar_lines(s).len() } else if s.view == 2u8 { focus_lines(s).len() } else { project_lines(s).len() }
     if n > 1u64 { n - 1u64 } else { 0u64 }
 }
 
@@ -440,7 +599,7 @@ pub fn apply_key(mut s: State, ev: terminal.Event) -> KeyOut {
         return KeyOut { action: tui.Action.Quit, refresh: false }
     }
     if is_press(ev, terminal.KEY_TAB) {
-        s.view = if s.view == 0u8 { 1u8 } else { 0u8 }
+        s.view = if s.view == 0u8 { 1u8 } else if s.view == 1u8 { 2u8 } else { 0u8 }
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
     if is_press(ev, '1') {
@@ -451,40 +610,54 @@ pub fn apply_key(mut s: State, ev: terminal.Event) -> KeyOut {
         s.view = 1u8
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
+    if is_press(ev, '3') || is_press(ev, 'f') {
+        s.view = 2u8
+        return KeyOut { action: tui.Action.Redraw, refresh: false }
+    }
     if is_press(ev, 'r') {
         return KeyOut { action: tui.Action.Redraw, refresh: true }
     }
     let down: bool = is_press(ev, terminal.KEY_DOWN) || is_press(ev, 'j')
     let up: bool = is_press(ev, terminal.KEY_UP) || is_press(ev, 'k')
-    if s.view == 0u8 {
+    if s.view == 0u8 || s.view == 2u8 {
         let n: u64 = s.resume.projects.len()
         if down && n > 0u64 && s.selected + 1u64 < n {
             s.selected += 1u64
             s.detail_top = 0u64
+            s.focus_top = 0u64
             return KeyOut { action: tui.Action.Redraw, refresh: false }
         }
         if up && s.selected > 0u64 {
             s.selected -= 1u64
             s.detail_top = 0u64
+            s.focus_top = 0u64
             return KeyOut { action: tui.Action.Redraw, refresh: false }
         }
     }
     let page: u64 = 10u64
     let max_t: u64 = max_scroll(s)
     if is_press(ev, terminal.KEY_PAGE_DOWN) || is_press(ev, 'd') {
-        if s.view == 1u8 { s.radar_top = std.num.min(s.radar_top + page, max_t) } else { s.detail_top = std.num.min(s.detail_top + page, max_t) }
+        if s.view == 1u8 { s.radar_top = std.num.min(s.radar_top + page, max_t) }
+        else if s.view == 2u8 { s.focus_top = std.num.min(s.focus_top + page, max_t) }
+        else { s.detail_top = std.num.min(s.detail_top + page, max_t) }
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
     if is_press(ev, terminal.KEY_PAGE_UP) || is_press(ev, 'u') {
-        if s.view == 1u8 { s.radar_top = if s.radar_top > page { s.radar_top - page } else { 0u64 } } else { s.detail_top = if s.detail_top > page { s.detail_top - page } else { 0u64 } }
+        if s.view == 1u8 { s.radar_top = if s.radar_top > page { s.radar_top - page } else { 0u64 } }
+        else if s.view == 2u8 { s.focus_top = if s.focus_top > page { s.focus_top - page } else { 0u64 } }
+        else { s.detail_top = if s.detail_top > page { s.detail_top - page } else { 0u64 } }
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
     if is_press(ev, terminal.KEY_HOME) || is_press(ev, 'g') {
-        if s.view == 1u8 { s.radar_top = 0u64 } else { s.detail_top = 0u64 }
+        if s.view == 1u8 { s.radar_top = 0u64 }
+        else if s.view == 2u8 { s.focus_top = 0u64 }
+        else { s.detail_top = 0u64 }
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
     if is_press(ev, terminal.KEY_END) {
-        if s.view == 1u8 { s.radar_top = max_t } else { s.detail_top = max_t }
+        if s.view == 1u8 { s.radar_top = max_t }
+        else if s.view == 2u8 { s.focus_top = max_t }
+        else { s.detail_top = max_t }
         return KeyOut { action: tui.Action.Redraw, refresh: false }
     }
     KeyOut { action: tui.Action.None, refresh: false }
@@ -517,15 +690,18 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
     let resume: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
     let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims)
+    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims.clone())
+    let focus: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, resume.clone(), radar.clone(), active_claims, cfg, ctx)
     State {
         resume,
         radar,
+        focus,
         roles: cfg.roles.clone(),
         view: 0u8,
         selected: 0u64,
         detail_top: 0u64,
         radar_top: 0u64,
+        focus_top: 0u64,
         msg: "loaded".clone(),
     }
 }
@@ -566,16 +742,19 @@ pub fn load_state_animated() -> State needs { std.sys.Fs, std.sys.Env, std.sys.C
         frame += 1u64
         loading_line(st, frame, "scanning worktrees", "${done} / ${total}")
     }
-    let radar_doc: hemogram.radar.RadarDoc = hemogram.radar.finish(cfg, ctx, active_claims, mut wts)
+    let radar_doc: hemogram.radar.RadarDoc = hemogram.radar.finish(cfg, ctx, active_claims.clone(), mut wts)
+    let focus: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, resume.clone(), radar_doc.clone(), active_claims, cfg, ctx)
     clear_loading()
     State {
         resume,
         radar: radar_doc,
+        focus,
         roles: cfg.roles.clone(),
         view: 0u8,
         selected: 0u64,
         detail_top: 0u64,
         radar_top: 0u64,
+        focus_top: 0u64,
         msg: "loaded".clone(),
     }
 }
@@ -584,11 +763,13 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let fresh: State = load_state()
     s.resume = fresh.resume
     s.radar = fresh.radar
+    s.focus = fresh.focus
     s.roles = fresh.roles
     let n: u64 = s.resume.projects.len()
     if n == 0u64 { s.selected = 0u64 } else if s.selected >= n { s.selected = n - 1u64 }
     s.detail_top = 0u64
     s.radar_top = 0u64
+    s.focus_top = 0u64
     s.msg = "refreshed ${s.resume.generated_at}"
 }
 
@@ -657,6 +838,18 @@ priv fn test_state() -> State {
         dirty: 3u64, staged: 1u64, unstaged: 1u64, untracked: 1u64, conflicts: 0u64, files: ["src/a.ts".clone(), "src/b.ts".clone()],
         git_error: "".clone(), claim_agent: "odin".clone(), claim_note: "pagination refactor".clone(), claim_until: "2026-12-23 17:00".clone(), claim_expires_ms: 2i64,
     }
+    let focus_doc: hemogram.model.FocusDoc = hemogram.model.FocusDoc {
+        generated_at: "2026-12-23 15:00".clone(), project: "apps".clone(), query: "".clone(),
+        sources: [hemogram.model.SourceView { name: "opencode".clone(), ok: true, detail: "ok".clone() }],
+        claims: [test_claim("apps", "dev-342-fix", "odin")],
+        worktrees: [wt.clone()],
+        memories: [hemogram.model.FocusMemory { id: 7i64, project: "apps".clone(), kind: "decision".clone(), title: "Keep cursor pagination".clone(), topic_key: "api/pagination".clone(), updated: "2026-12-23 10:00".clone(), due: true, snippet: "".clone() }],
+        todos: [hemogram.model.FocusTask { project: "apps".clone(), source: "opencode".clone(), text: "Add a regression test".clone(), context: "Pagination audit".clone(), date: "2026-12-23".clone(), tags: "high".clone() }],
+        tasks: [hemogram.model.FocusTask { project: "apps".clone(), source: "vault".clone(), text: "Confirm the deploy".clone(), context: "apps/sprint.md".clone(), date: "".clone(), tags: "".clone() }],
+        sessions: [hemogram.model.FocusSession { project: "apps".clone(), id: "s1".clone(), title: "Pagination audit".clone(), agent: "odin".clone(), model: "gpt".clone(), updated: "2026-12-23 15:00".clone(), worktree: "dev-342-fix".clone(), cost_usd: 1.2 }],
+        notes: [hemogram.model.FocusNote { project: "apps".clone(), note: "apps/sprint.md".clone(), title: "sprint".clone(), date: "".clone(), open_tasks: 1u64 }],
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64 },
+    }
     State {
         resume: hemogram.model.ResumeDoc {
             generated_at: "2026-12-23 15:00".clone(), today: "2026-12-23".clone(),
@@ -671,11 +864,13 @@ priv fn test_state() -> State {
             claims: [test_claim("apps", "dev-342-fix", "odin")],
             active: 1u64, dirty: 1u64, stale: 0u64,
         },
+        focus: [focus_doc],
         roles: [("odin".clone(), "plan".clone())],
         view: 0u8,
         selected: 0u64,
         detail_top: 0u64,
         radar_top: 0u64,
+        focus_top: 0u64,
         msg: "loaded".clone(),
     }
 }
@@ -727,8 +922,11 @@ test "keys move selection, switch views, scroll and ask for refresh" {
     assert s.radar_top == 10u64
     assert o2.action is tui.Action.Redraw
     let o3: KeyOut = apply_key(mut s, tab)
-    assert s.view == 0u8
+    assert s.view == 2u8
     assert o3.action is tui.Action.Redraw
+    let o3b: KeyOut = apply_key(mut s, tab)
+    assert s.view == 0u8
+    assert o3b.action is tui.Action.Redraw
 
     // single project: moving down stays on 0
     let o4: KeyOut = apply_key(mut s, down)
@@ -740,6 +938,39 @@ test "keys move selection, switch views, scroll and ask for refresh" {
     assert o5.action is tui.Action.Redraw
     let o6: KeyOut = apply_key(mut s, q)
     assert o6.action is tui.Action.Quit
+}
+
+test "tui focus view draws claims, memories, todos and hidden counts" {
+    let st: State = test_state()
+    st.view = 2u8
+    let app: tui.TestApp<Msg> = tui.TestApp.new<Msg>(150u16, 40u16)
+    let _ = app.draw() { v => draw(mut st, mut v) }
+    assert app.contains("◆ FOCUS")
+    assert app.contains("ACTIVE CLAIMS")
+    assert app.contains("dev-342-fix")
+    assert app.contains("claimed @odin")
+    assert app.contains("MEMORY (Engram)")
+    assert app.contains("Keep cursor pagination")
+    assert app.contains("Add a regression test")
+    assert app.contains("Confirm the deploy")
+    assert app.contains("Pagination audit")
+}
+
+test "focus docs build per project from radar claims and worktrees" {
+    provide { std.sys.Clock.Fixed } {
+        let st: State = test_state()
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3u64)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData { ok: true, error: "", schema: "session_v2", sessions: [], todos: [] }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0u64, memories: [], sessions: [], due: 0u64 }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [] }
+        let raw: Vec<hemogram.claims.Claim> = [hemogram.claims.Claim { project: "apps", task: "dev-342-fix", agent: "odin", note: "pagination refactor", created_ms: 1i64, expires_ms: 1_798_030_800_000i64 }]
+        let docs: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, st.resume, st.radar, raw, cfg, ctx)
+        assert docs.len() == 1u64
+        assert docs[0].claims.len() == 1u64
+        assert docs[0].worktrees.len() == 1u64
+        assert docs[0].worktrees[0].task == "dev-342-fix"
+    }
 }
 
 test "sidebar badges and spinner glyphs" {

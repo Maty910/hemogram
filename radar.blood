@@ -260,6 +260,16 @@ pub fn scan_candidate(c: Candidate, now_ms: i64, active_minutes: i64, stale_days
     view
 }
 
+/// Filters candidates by the lowercase project substring used in `ctx.filter`.
+pub fn filter_candidates(cands: Vec<Candidate>, filter: str) -> Vec<Candidate> {
+    let f: str = hemogram.util.lower(filter)
+    let out: Vec<Candidate> = []
+    for c in cands {
+        if f.is_empty() || c.project.contains(f) { out.push(c.clone()) }
+    }
+    out
+}
+
 /// Scans every candidate worktree (optionally filtered by project substring) and builds the doc.
 pub fn build(
     cfg: hemogram.config.Config,
@@ -268,11 +278,9 @@ pub fn build(
     ctx: hemogram.core.Ctx,
     claims: Vec<hemogram.claims.Claim>,
 ) -> RadarDoc needs { std.sys.Fs, std.sys.Clock } {
-    let filter: str = hemogram.util.lower(ctx.filter)
-    let cands: Vec<Candidate> = candidates(oc, en)
+    let cands: Vec<Candidate> = filter_candidates(candidates(oc, en), ctx.filter.clone())
     let wts: Vec<WorktreeView> = []
     for c in cands {
-        if !filter.is_empty() && !c.project.contains(filter) { continue }
         wts.push(scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
     }
     finish(cfg, ctx, claims, mut wts)

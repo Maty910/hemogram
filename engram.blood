@@ -28,6 +28,154 @@ pub struct EngData {
     pub due: u64,
 }
 
+pub struct EngHit {
+    pub id: i64,
+    pub project: str,
+    pub kind: str,
+    pub title: str,
+    pub topic_key: str,
+    pub updated: str,
+    pub review_after: str,
+    pub due: bool,
+    pub content: str,
+}
+
+pub struct EngSearch {
+    pub ok: bool,
+    pub error: str,
+    pub hits: Vec<EngHit>,
+}
+
+/// Empty search result used when no query is given (project focus mode).
+pub fn no_search() -> EngSearch {
+    EngSearch { ok: true, error: "", hits: [] }
+}
+
+/// Lowercase search terms split on whitespace and trimmed of ASCII punctuation.
+pub fn query_terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in query.split(" ") {
+        let t: str = clean_term(raw)
+        if t.is_empty() { continue }
+        let seen: bool = false
+        for x in out {
+            if x == t { seen = true }
+        }
+        if !seen { out.push(t) }
+    }
+    out
+}
+
+priv fn clean_term(raw: str) -> str {
+    let lower: str = hemogram.util.lower(raw)
+    let a: u64 = 0u64
+    let b: u64 = lower.len()
+    while a < b && is_edge_punct(lower.byte(a)) { a += 1u64 }
+    while b > a && is_edge_punct(lower.byte(b - 1u64)) { b -= 1u64 }
+    if a == b { return "".clone() }
+    lower[a..b].clone()
+}
+
+priv fn is_edge_punct(b: u8) -> bool {
+    b < 48u8 || (b >= 58u8 && b < 65u8) || (b >= 91u8 && b < 97u8) || (b >= 123u8 && b < 128u8)
+}
+
+/// FTS5 MATCH expression for the trigram index: quoted terms joined with OR. Terms shorter
+/// than three bytes are skipped because the trigram tokenizer cannot index them; when no term
+/// is long enough this returns `.None` and callers fall back to substring matching.
+pub fn fts_match(query: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for t in query_terms(query) {
+        if t.len() < 3u64 { continue }
+        let escaped: str = t.replace("\"", "\"\"")
+        parts.push("\"${escaped}\"")
+    }
+    if parts.len() == 0u64 { return .None }
+    .Some(std.text.join(parts, " OR "))
+}
+
+priv fn project_clause() -> str {
+    " AND instr(lower(IFNULL(o.project, '')), ?) > 0"
+}
+
+priv fn rows_to_hits(rows: bsqlite.RowSet, now_utc: str) -> Vec<EngHit> {
+    let hits: Vec<EngHit> = []
+    for i in 0..rows.len() {
+        let review_after: str = text(rows, i, 6)
+        let due: bool = !review_after.is_empty() && review_after < now_utc
+        hits.push(EngHit {
+            id: int(rows, i, 0),
+            project: text(rows, i, 1),
+            kind: text(rows, i, 2),
+            title: text(rows, i, 3),
+            topic_key: text(rows, i, 4),
+            updated: text(rows, i, 5),
+            review_after,
+            due,
+            content: text(rows, i, 7),
+        })
+    }
+    hits
+}
+
+/// Full-text search over Engram observations using the trigram FTS5 index when available
+/// (terms of three or more characters), or a case-insensitive substring scan otherwise.
+/// Only live, non-`session_summary` observations are returned; nothing is written.
+pub fn search(cfg: hemogram.config.Config, query: str, project: str, now_utc: str, limit: u64) -> EngSearch needs { std.sys.Fs } {
+    let terms: Vec<str> = query_terms(query)
+    if terms.len() == 0u64 { return no_search() }
+    let exists: bool = try { std.sys.Fs.exists(cfg.engram_db)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return EngSearch { ok: false, error: "not found: ${cfg.engram_db}", hits: [] } }
+    let db: bsqlite.Database = try { bsqlite.Database.open(cfg.engram_db)? } catch {
+        e => return EngSearch { ok: false, error: bsqlite.error_text(e), hits: [] }
+    }
+    defer bsqlite.Database.close(move db)
+
+    let max_rows: u64 = if limit < 1u64 { 1u64 } else { limit }
+    let fts_sql: str = "SELECT name FROM sqlite_master WHERE type='table' AND name='observations_fts'"
+    let fts_tables: bsqlite.RowSet = try { db.query(fts_sql)? } catch {
+        e => return EngSearch { ok: false, error: bsqlite.error_text(e), hits: [] }
+    }
+    let has_fts: bool = fts_tables.len() > 0u64
+
+    if has_fts && fts_match(query) is .Some(match_expr) {
+        let sql: str = "SELECT o.id, IFNULL(o.project, ''), o.type, o.title, IFNULL(o.topic_key, ''), o.updated_at, IFNULL(o.review_after, ''), o.content FROM observations_fts JOIN observations o ON o.id = observations_fts.rowid WHERE observations_fts MATCH ?${project_clause()} AND o.deleted_at IS NULL AND o.type <> 'session_summary' ORDER BY bm25(observations_fts), o.updated_at DESC LIMIT ${max_rows}"
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(match_expr), bsqlite.OwnedVal.text(hemogram.util.lower(project))]
+        let fts_rows: Option<bsqlite.RowSet> = try { .Some(db.query_params(sql, params)?) } catch { _e => .None }
+        if fts_rows is .Some(fr) {
+            return EngSearch { ok: true, error: "", hits: rows_to_hits(fr, now_utc) }
+        }
+    }
+
+    // Substring fallback: short query terms, missing FTS table, or FTS query failure.
+    let clause: str = ""
+    let all_params: Vec<bsqlite.OwnedVal> = []
+    for t in terms {
+        clause.push(" AND (instr(lower(o.title), ?) > 0 OR instr(lower(o.content), ?) > 0 OR instr(lower(IFNULL(o.topic_key, '')), ?) > 0 OR instr(lower(IFNULL(o.project, '')), ?) > 0)")
+        for _ in 0..4u64 { all_params.push(bsqlite.OwnedVal.text(t)) }
+    }
+    let sql: str = "SELECT o.id, IFNULL(o.project, ''), o.type, o.title, IFNULL(o.topic_key, ''), o.updated_at, IFNULL(o.review_after, ''), o.content FROM observations o WHERE o.deleted_at IS NULL AND o.type <> 'session_summary'${clause}${project_clause()} ORDER BY o.updated_at DESC LIMIT ${max_rows}"
+    all_params.push(bsqlite.OwnedVal.text(hemogram.util.lower(project)))
+    let rows: bsqlite.RowSet = try { db.query_params(sql, all_params)? } catch {
+        e => return EngSearch { ok: false, error: bsqlite.error_text(e), hits: [] }
+    }
+    EngSearch { ok: true, error: "", hits: rows_to_hits(rows, now_utc) }
+}
+
+test "engram query terms and fts match escape quoted phrases" {
+    let terms: Vec<str> = query_terms("  Auth, (token) auth  ")
+    assert terms.len() == 2u64
+    assert terms[0] == "auth"
+    assert terms[1] == "token"
+    let m: str = fts_match("auth token") ?? ""
+    assert m == "\"auth\" OR \"token\""
+    assert fts_match("a b").is_none()
+    let q: str = fts_match("say \"hi\" now") ?? ""
+    assert q == "\"say\" OR \"now\""
+    let embedded: str = fts_match("foo\"bar") ?? ""
+    assert embedded == "\"foo\"\"bar\""
+}
+
 priv fn cell(r: bsqlite.RowSet, row: u64, col: u64) -> Option<bsqlite.OwnedVal> {
     let .Some(line) = r.get(row) else { return .None }
     line.vals.get_cloned(col)

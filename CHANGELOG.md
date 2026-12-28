@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-28
+
+- **Context and focus**: `hemogram focus [QUERY] [--project P] [--limit N] [--brief] [--json | --jsonl]` builds one focused context pack from Engram and Hemogram: active claims and worktrees first, then relevant Engram memories, OpenCode open todos, Obsidian notes/tasks and recent sessions. Items are ranked, trimmed to `--limit` (default 5) and the remainder is reported as `+N hidden`.
+- **Engram full-text search**: read-only search over `observations_fts` (trigram FTS5 tokenizer) with quoted/escaped terms, bm25 + recency order, project filter, and a substring fallback for terms shorter than three characters or stores without the FTS table. Snippets are centered on the first matching term. Still never writes to `engram.db`.
+- **Session-start brief**: `hemogram focus --brief` prints a compact plain-Markdown context pack (no ANSI) for a session-start hook or for pasting into an agent.
+- **MCP**: new `hemogram_focus` tool (`query?`, `project?`, `limit?`) returning the focused text doc; nine tools total.
+- **TUI focus view**: third view (`3` / `f`, `Tab` cycles projects → radar → focus) showing the selected project's claims, worktrees, memories, todos, tasks, sessions and notes with hidden counts; `j`/`k` switches the project.
+- **CLI loading spinner**: every human CLI command (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) shows the same red/violet braille spinner on stderr while reading sources and scanning worktrees, with live `n / total` worktree progress, then clears it before output. It is only active when stderr is a TTY (pipes, `--json`/`--jsonl`, MCP and `TERM=dumb` stay clean; `HEMOGRAM_NO_SPINNER=1` disables it).
+- New `focus.blood` module and `FocusDoc` JSON views; `engram.blood` gains read-only FTS search; focus renderers added for terminal and Markdown; new `progress.blood` spinner. 45 unit tests.
+
 ## 0.4.1 — 2026-12-28
 
 - **Toolchain**: moved to Blood **0.0.25** (`blood update`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.25`).

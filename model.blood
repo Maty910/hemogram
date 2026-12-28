@@ -181,6 +181,76 @@ pub struct TasksDoc {
     pub tasks: Vec<TaskView>,
 }
 
+@derive(std.Json)
+pub struct FocusMemory {
+    pub id: i64,
+    pub project: str,
+    pub kind: str,
+    pub title: str,
+    pub topic_key: str,
+    pub updated: str,
+    pub due: bool,
+    pub snippet: str,
+}
+
+@derive(std.Json)
+pub struct FocusSession {
+    pub project: str,
+    pub id: str,
+    pub title: str,
+    pub agent: str,
+    pub model: str,
+    pub updated: str,
+    pub worktree: str,
+    pub cost_usd: f64,
+}
+
+@derive(std.Json)
+pub struct FocusTask {
+    pub project: str,
+    pub source: str,
+    pub text: str,
+    pub context: str,
+    pub date: str,
+    pub tags: str,
+}
+
+@derive(std.Json)
+pub struct FocusNote {
+    pub project: str,
+    pub note: str,
+    pub title: str,
+    pub date: str,
+    pub open_tasks: u64,
+}
+
+@derive(std.Json)
+pub struct FocusHidden {
+    pub claims: u64,
+    pub worktrees: u64,
+    pub memories: u64,
+    pub todos: u64,
+    pub tasks: u64,
+    pub sessions: u64,
+    pub notes: u64,
+}
+
+@derive(std.Json)
+pub struct FocusDoc {
+    pub generated_at: str,
+    pub project: str,
+    pub query: str,
+    pub sources: Vec<SourceView>,
+    pub claims: Vec<hemogram.claims.ClaimView>,
+    pub worktrees: Vec<hemogram.radar.WorktreeView>,
+    pub memories: Vec<FocusMemory>,
+    pub todos: Vec<FocusTask>,
+    pub tasks: Vec<FocusTask>,
+    pub sessions: Vec<FocusSession>,
+    pub notes: Vec<FocusNote>,
+    pub hidden: FocusHidden,
+}
+
 test "resume view encodes to JSON with nested lists" {
     let doc = ResumeDoc {
         generated_at: "2026-12-23 15:40",
