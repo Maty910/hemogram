@@ -2,9 +2,9 @@
 /// short-lived worktree claims stored in Hemogram's own state directory.
 namespace hemogram
 
-const VERSION: str = "0.4.0"
+const VERSION: str = "0.4.1"
 
-const HELP: str = r#"hemogram 0.4.0 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.4.1 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
