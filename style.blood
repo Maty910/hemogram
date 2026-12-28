@@ -37,16 +37,16 @@ pub fn Style.paint(st: Style, codes: str, text: str) -> str {
 
 pub fn Style.bold(st: Style, text: str) -> str { st.paint("1", text) }
 pub fn Style.dim(st: Style, text: str) -> str { st.paint("2", text) }
-pub fn Style.red(st: Style, text: str) -> str { st.paint("31", text) }
+/// Bright red: the palette's hot accent (Blood red) for journal, worktree slugs and findings.
+pub fn Style.red(st: Style, text: str) -> str { st.paint("91", text) }
+/// Violet: the palette's structural accent for project headers, sections, models and memory kinds.
+pub fn Style.violet(st: Style, text: str) -> str { st.paint("95", text) }
 pub fn Style.green(st: Style, text: str) -> str { st.paint("32", text) }
 pub fn Style.yellow(st: Style, text: str) -> str { st.paint("33", text) }
-pub fn Style.magenta(st: Style, text: str) -> str { st.paint("35", text) }
-pub fn Style.cyan(st: Style, text: str) -> str { st.paint("36", text) }
-pub fn Style.bold_cyan(st: Style, text: str) -> str { st.paint("1;36", text) }
+pub fn Style.bold_red(st: Style, text: str) -> str { st.paint("1;91", text) }
+pub fn Style.bold_violet(st: Style, text: str) -> str { st.paint("1;95", text) }
 pub fn Style.bold_green(st: Style, text: str) -> str { st.paint("1;32", text) }
 pub fn Style.bold_yellow(st: Style, text: str) -> str { st.paint("1;33", text) }
-pub fn Style.bold_red(st: Style, text: str) -> str { st.paint("1;31", text) }
-pub fn Style.bold_magenta(st: Style, text: str) -> str { st.paint("1;35", text) }
 
 /// Removes SGR escape sequences from `s` (used by tests to prove visible text is unchanged).
 pub fn strip_ansi(s: str) -> str {
@@ -81,13 +81,13 @@ pub fn resolve(mode: str) -> Style needs { std.sys.Stdio, std.sys.Env } {
 test "plain style never emits escapes" {
     let plain: Style = Style.plain()
     assert plain.bold("x") == "x"
-    assert plain.cyan("ok") == "ok"
+    assert plain.violet("ok") == "ok"
     assert plain.dim("") == ""
 }
 
 test "colored style wraps with SGR and strips back to the same text" {
     let c: Style = Style.colored()
-    let t: str = c.bold_cyan("finance")
+    let t: str = c.bold_violet("finance")
     assert t.byte(0) == 27u8
     assert t.byte(1) == 91u8
     assert t.len() > "finance".len()
