@@ -23,6 +23,10 @@ pub struct WorktreeView {
     pub conflicts: u64,
     pub files: Vec<str>,
     pub git_error: str,
+    pub claim_agent: str,
+    pub claim_note: str,
+    pub claim_until: str,
+    pub claim_expires_ms: i64,
 }
 
 @derive(std.Json)
@@ -41,6 +45,7 @@ pub struct RadarDoc {
     pub stale_days: i64,
     pub worktrees: Vec<WorktreeView>,
     pub findings: Vec<FindingView>,
+    pub claims: Vec<hemogram.claims.ClaimView>,
     pub active: u64,
     pub dirty: u64,
     pub stale: u64,
@@ -201,6 +206,10 @@ priv fn scan_one(c: Candidate, now_ms: i64, active_minutes: i64, stale_days: i64
         conflicts: 0u64,
         files: [],
         git_error: "".clone(),
+        claim_agent: "".clone(),
+        claim_note: "".clone(),
+        claim_until: "".clone(),
+        claim_expires_ms: 0i64,
     }
     let exists: bool = try { std.sys.Fs.exists(c.path)? } catch { std.sys.IoError { .. } => false }
     view.exists = exists
@@ -257,16 +266,28 @@ pub fn build(
     oc: hemogram.opencode.OcData,
     en: hemogram.engram.EngData,
     ctx: hemogram.core.Ctx,
+    claims: Vec<hemogram.claims.Claim>,
 ) -> RadarDoc needs { std.sys.Fs, std.sys.Clock } {
     let filter: str = hemogram.util.lower(ctx.filter)
     let cands: Vec<Candidate> = candidates(oc, en)
     let wts: Vec<WorktreeView> = []
     for c in cands {
         if !filter.is_empty() && !c.project.contains(filter) { continue }
-        wts.push(scan_one(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
+        let w: WorktreeView = scan_one(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days)
+        match hemogram.claims.find_active(claims.clone(), w.project, w.task, ctx.now_ms) {
+            .Some(cl) => {
+                w.claim_agent = cl.agent.clone()
+                w.claim_note = cl.note.clone()
+                w.claim_expires_ms = cl.expires_ms
+                w.claim_until = hemogram.util.local_stamp(cl.expires_ms)
+            },
+            .None => {},
+        }
+        wts.push(w)
     }
     wts.sort_by { (a: WorktreeView, b: WorktreeView) -> Ordering => if a.project == b.project { b.last_active_ms.cmp(a.last_active_ms) } else { a.project.cmp(b.project) } }
     let fnds: Vec<FindingView> = findings(wts)
+    let claim_views: Vec<hemogram.claims.ClaimView> = hemogram.claims.views(claims, ctx.now_ms, filter)
     let n_active: u64 = 0
     let n_dirty: u64 = 0
     let n_stale: u64 = 0
@@ -281,6 +302,7 @@ pub fn build(
         stale_days: cfg.stale_days,
         worktrees: wts,
         findings: fnds,
+        claims: claim_views,
         active: n_active,
         dirty: n_dirty,
         stale: n_stale,
@@ -336,6 +358,7 @@ priv fn wt(project: str, task: str, files: Vec<str>) -> WorktreeView {
         project: project.clone(), task: task.clone(), branch: "b".clone(), path: "/p".clone(), runtime: "opencode".clone(),
         exists: true, active: true, stale: false, last_active: "t".clone(), last_active_ms: 1i64, agent: "".clone(),
         dirty: files.len(), staged: 0, unstaged: 0, untracked: 0, conflicts: 0, files: files.clone(), git_error: "".clone(),
+        claim_agent: "".clone(), claim_note: "".clone(), claim_until: "".clone(), claim_expires_ms: 0i64,
     }
 }
 
