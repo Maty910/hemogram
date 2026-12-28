@@ -1,6 +1,6 @@
 /// Terminal UI (`hemogram tui`) built on Blood's `pkg/tui`: a retained-frame, whole-cell app
-/// with a project sidebar and a detail pane (projects), plus a scrollable worktree radar view.
-/// It only reads the same views as the CLI and colors them with the red/violet palette.
+/// with an animated loading splash, a spacious project sidebar + detail panel, and a scrollable
+/// worktree radar view. It uses the same core views as the CLI and the red/violet palette.
 namespace hemogram.tui_screen
 
 @derive(std.Copy)
@@ -29,8 +29,8 @@ pub struct KeyOut {
     pub refresh: bool,
 }
 
-pub fn line(move text: str, tone: u8) -> TuiLine {
-    TuiLine { text, tone }
+pub fn line(text: str, tone: u8) -> TuiLine {
+    TuiLine { text: text.clone(), tone }
 }
 
 // ------------------------------------------------------------------ palette
@@ -42,7 +42,9 @@ priv fn c_violet() -> tui.Color { tui.Color.hex(0xc4b5fd) }
 priv fn c_violet_deep() -> tui.Color { tui.Color.hex(0xa78bfa) }
 priv fn c_green() -> tui.Color { tui.Color.hex(0x4ade80) }
 priv fn c_yellow() -> tui.Color { tui.Color.hex(0xfbbf24) }
-priv fn c_panel() -> tui.Color { tui.Color.hex(0x17141f) }
+priv fn c_panel() -> tui.Color { tui.Color.hex(0x121019) }
+priv fn c_border() -> tui.Color { tui.Color.hex(0x2c2844) }
+priv fn c_selected() -> tui.Color { tui.Color.hex(0x2b2144) }
 
 // tones: 0 text, 1 dim, 2 red, 3 violet, 4 green, 5 yellow, 6 bold white,
 // 7 bold red, 8 bold violet, 9 bold yellow, 10 bold green
@@ -85,12 +87,25 @@ priv fn claim_for(s: State, project: str, task: str) -> Option<hemogram.claims.C
     .None
 }
 
-/// Sidebar label for a project: name, worktrees, open todos and due reviews.
-pub fn sidebar_label(project: hemogram.model.ProjectResume) -> str {
-    let out: str = " ${project.project}"
-    if project.worktrees.len() > 0 { out.push("  · ${project.worktrees.len()} wt") }
-    if project.open_todos > 0u64 { out.push("  · ${project.open_todos} todos") }
-    if project.review_due > 0u64 { out.push("  · ${project.review_due} due") }
+priv fn selected_project(s: State) -> Option<hemogram.model.ProjectResume> {
+    if s.resume.projects.len() == 0u64 { return .None }
+    let idx: u64 = std.num.min(s.selected, s.resume.projects.len() - 1u64)
+    .Some(s.resume.projects[idx].clone())
+}
+
+/// Compact counts shown under a project name in the sidebar.
+pub fn sidebar_badges(project: hemogram.model.ProjectResume) -> str {
+    let out: str = ""
+    if project.worktrees.len() > 0u64 { out.push("${project.worktrees.len()} wt") }
+    if project.open_todos > 0u64 {
+        if out.len() > 0u64 { out.push(" · ") }
+        out.push("${project.open_todos} todos")
+    }
+    if project.review_due > 0u64 {
+        if out.len() > 0u64 { out.push(" · ") }
+        out.push("${project.review_due} due")
+    }
+    if out.len() == 0u64 { out.push("no activity") }
     out
 }
 
@@ -98,104 +113,115 @@ fn push_blank(mut out: Vec<TuiLine>) {
     out.push(line("", 0))
 }
 
-/// Detail pane for the selected project (worktrees, sessions, memory, todos, notes, tasks).
+fn push_section(mut out: Vec<TuiLine>, title: str) {
+    if out.len() > 0u64 { push_blank(mut out) }
+    out.push(line(title, 8))
+}
+
+/// Detail pane for the selected project: roomy two-line worktrees and airy sections.
 pub fn project_lines(s: State) -> Vec<TuiLine> {
     let out: Vec<TuiLine> = []
-    if s.resume.projects.len() == 0 {
-        out.push(line("No projects yet. Run `hemogram health` to check your sources, then press r.", 1))
+    let sel: Option<hemogram.model.ProjectResume> = selected_project(s)
+    if sel is .None {
+        out.push(line("No projects yet.", 1))
+        push_blank(mut out)
+        out.push(line("Run `hemogram health` to check your sources, then press r to reload.", 1))
         return out
     }
-    let idx: u64 = std.num.min(s.selected, s.resume.projects.len() - 1u64)
-    let p: hemogram.model.ProjectResume = s.resume.projects[idx].clone()
+    let p: hemogram.model.ProjectResume = sel ?? hemogram.model.ProjectResume {
+        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
+    }
 
-    let head: str = "== ${p.project}"
-    if p.base.is_empty() { out.push(line(head, 8)) } else { out.push(line("${head}   ${p.base}", 8)) }
-    push_blank(mut out)
-
-    out.push(line("WORKTREES", 3))
-    if p.worktrees.len() == 0u64 { out.push(line("  (none recorded)", 1)) }
+    push_section(mut out, "WORKTREES")
+    if p.worktrees.len() == 0u64 { out.push(line("  none recorded", 1)) }
     let shown: u64 = std.num.min(p.worktrees.len(), 10u64)
     for i in 0..shown {
         let w: hemogram.model.WorktreeView = p.worktrees[i].clone()
-        let sb: str = "  ${w.task}  ·  ${w.runtime}"
-        if w.sessions > 0u64 { sb.push("  ·  ${w.sessions} sess") }
-        if w.engram_sessions > 0u64 { sb.push("  ·  ${w.engram_sessions} mem") }
-        if !w.agent.is_empty() {
-            sb.push("  ·  ${w.agent}")
-            let role: str = role_of(s.roles, w.agent)
-            if !role.is_empty() { sb.push(" (${role})") }
-        }
         let claimed: Option<hemogram.claims.ClaimView> = claim_for(s, p.project.clone(), w.task.clone())
-        let tone: u8 = if claimed is .Some(_) { 8u8 } else { 0u8 }
-        if claimed is .Some(cl) { sb.push("  ·  claimed @${cl.agent}") }
-        if !w.title.is_empty() {
-            sb.push("  ·  ")
-            sb.push(hemogram.util.shorten(hemogram.util.one_line(w.title), 36))
+        let tone: u8 = if claimed is .Some(_) { 8u8 } else { 6u8 }
+
+        let l1: str = "  ● ${w.task}    ${w.runtime}"
+        if w.sessions > 0u64 { l1.push("    ${w.sessions} sessions") }
+        if w.engram_sessions > 0u64 { l1.push("    ${w.engram_sessions} memory sessions") }
+        l1.push("    last ${w.last_active}")
+        out.push(line(l1, tone))
+
+        let l2: str = ""
+        if !w.agent.is_empty() {
+            l2.push("${w.agent}")
+            let role: str = role_of(s.roles, w.agent)
+            if !role.is_empty() { l2.push(" (${role})") }
         }
-        if w.cost_usd > 0.0 { sb.push("  ·  ${hemogram.core.money(hemogram.core.cents(w.cost_usd))}") }
-        out.push(line(sb, tone))
+        if claimed is .Some(cl) {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push("claimed @${cl.agent}")
+        }
+        if !w.title.is_empty() {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push(hemogram.util.shorten(hemogram.util.one_line(w.title), 46))
+        }
+        if w.cost_usd > 0.0 {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push(hemogram.core.money(hemogram.core.cents(w.cost_usd)))
+        }
+        if l2.len() > 0u64 { out.push(line("      ${l2}", 1)) }
     }
     if p.worktrees.len() > shown { out.push(line("  ... ${p.worktrees.len() - shown} older worktrees", 1)) }
 
     if p.sessions.len() > 0u64 {
-        push_blank(mut out)
-        out.push(line("RECENT SESSIONS", 3))
+        push_section(mut out, "RECENT SESSIONS")
         for i in 0..p.sessions.len() {
             let ss: hemogram.model.SessionView = p.sessions[i].clone()
-            let sb: str = "  ${ss.updated}  ·  ${ss.agent}"
+            let sb: str = "  ${ss.updated}    ${ss.agent}"
             let role: str = role_of(s.roles, ss.agent)
             if !role.is_empty() { sb.push(" (${role})") }
-            sb.push("  ·  ${ss.model}  ·  ${ss.worktree}  ·  ")
-            sb.push(hemogram.util.shorten(hemogram.util.one_line(ss.title), 50))
-            if ss.cost_usd > 0.0 { sb.push("  ·  ${hemogram.core.money(hemogram.core.cents(ss.cost_usd))}") }
+            sb.push("    ${ss.model}    ${ss.worktree}    ")
+            sb.push(hemogram.util.shorten(hemogram.util.one_line(ss.title), 44))
+            if ss.cost_usd > 0.0 { sb.push("    ${hemogram.core.money(hemogram.core.cents(ss.cost_usd))}") }
             out.push(line(sb, 0))
         }
     }
 
     if p.memories.len() > 0u64 || p.review_due > 0u64 {
-        push_blank(mut out)
-        if p.review_due > 0u64 { out.push(line("MEMORY (Engram) · ${p.review_due} review due", 3)) } else { out.push(line("MEMORY (Engram)", 3)) }
+        if p.review_due > 0u64 { push_section(mut out, "MEMORY (Engram)    ${p.review_due} review due") } else { push_section(mut out, "MEMORY (Engram)") }
         for i in 0..p.memories.len() {
             let m: hemogram.model.MemoryView = p.memories[i].clone()
-            let sb: str = "  ${m.updated}  ·  ${m.kind}  ·  "
-            sb.push(hemogram.util.shorten(hemogram.util.one_line(m.title), 58))
-            if !m.topic_key.is_empty() { sb.push("  [${m.topic_key}]") }
-            if m.due { sb.push("  (due)") }
+            let sb: str = "  ${m.updated}    ${m.kind}    "
+            sb.push(hemogram.util.shorten(hemogram.util.one_line(m.title), 54))
+            if !m.topic_key.is_empty() { sb.push("    [${m.topic_key}]") }
+            if m.due { sb.push("    (due)") }
             out.push(line(sb, if m.due { 9u8 } else { 0u8 }))
         }
     }
 
     if p.open_todos > 0u64 {
-        push_blank(mut out)
-        out.push(line("OPEN TODOS (OpenCode) · ${p.open_todos} total", 3))
+        push_section(mut out, "OPEN TODOS (OpenCode)    ${p.open_todos} open")
         for i in 0..p.todos.len() {
             let t: hemogram.model.TaskView = p.todos[i].clone()
             let sb: str = "  - "
-            sb.push(hemogram.util.shorten(hemogram.util.one_line(t.text), 64))
-            if !t.tags.is_empty() { sb.push("  [${t.tags}]") }
+            sb.push(hemogram.util.shorten(hemogram.util.one_line(t.text), 60))
+            if !t.tags.is_empty() { sb.push("    [${t.tags}]") }
             out.push(line(sb, 0))
         }
     }
 
     if p.notes.len() > 0u64 {
-        push_blank(mut out)
-        out.push(line("NOTES (Obsidian)", 3))
+        push_section(mut out, "NOTES (Obsidian)")
         for i in 0..p.notes.len() {
             let n: hemogram.model.NoteView = p.notes[i].clone()
             let sb: str = "  ${n.note}"
-            if n.open_tasks > 0u64 { sb.push("  (${n.open_tasks} open)") }
+            if n.open_tasks > 0u64 { sb.push("    ${n.open_tasks} open") }
             out.push(line(sb, 0))
         }
     }
 
     if p.tasks.len() > 0u64 {
-        push_blank(mut out)
-        out.push(line("OPEN TASKS (Obsidian)", 3))
+        push_section(mut out, "OPEN TASKS (Obsidian)")
         for i in 0..p.tasks.len() {
             let t: hemogram.model.TaskView = p.tasks[i].clone()
             let sb: str = "  - [ ] "
-            sb.push(hemogram.util.shorten(hemogram.util.one_line(t.text), 56))
-            sb.push("  —  ")
+            sb.push(hemogram.util.shorten(hemogram.util.one_line(t.text), 52))
+            sb.push("    —    ")
             sb.push(hemogram.util.shorten(t.note, 40))
             out.push(line(sb, 0))
         }
@@ -203,31 +229,29 @@ pub fn project_lines(s: State) -> Vec<TuiLine> {
     out
 }
 
-/// Scrollable radar view: claims, findings and every worktree with its dirty state.
+/// Scrollable radar view: claims, roomy findings and every worktree with its dirty state.
 pub fn radar_lines(s: State) -> Vec<TuiLine> {
     let out: Vec<TuiLine> = []
     let r: hemogram.radar.RadarDoc = s.radar.clone()
-    out.push(line("Worktree radar  ·  ${r.generated_at}  ·  active within ${r.active_minutes}m  ·  stale after ${r.stale_days}d", 7))
-    out.push(line("${r.active} active  ·  ${r.dirty} dirty  ·  ${r.stale} stale  ·  ${r.claims.len()} claims  ·  ${r.findings.len()} findings", 1))
+    out.push(line("${r.active} active    ${r.dirty} dirty    ${r.stale} stale    ${r.claims.len()} claims    ${r.findings.len()} findings    ·    active within ${r.active_minutes}m, stale after ${r.stale_days}d", 1))
 
     if r.claims.len() > 0u64 {
-        push_blank(mut out)
-        out.push(line("CLAIMS", 3))
+        push_section(mut out, "CLAIMS")
         for i in 0..r.claims.len() {
             let c: hemogram.claims.ClaimView = r.claims[i].clone()
-            let sb: str = "  ${c.project}  ·  ${c.task}  ·  @${c.agent}  ·  until ${c.expires} (${c.remaining_minutes}m left)"
-            if !c.note.is_empty() { sb.push("  ·  ${c.note}") }
+            let sb: str = "  ${c.project}    ${c.task}    @${c.agent}    until ${c.expires} (${c.remaining_minutes}m left)"
+            if !c.note.is_empty() { sb.push("    ${c.note}") }
             out.push(line(sb, 8))
         }
     }
 
     if r.findings.len() > 0u64 {
-        push_blank(mut out)
-        out.push(line("FINDINGS", 9))
+        push_section(mut out, "FINDINGS")
         for i in 0..r.findings.len() {
             let f: hemogram.radar.FindingView = r.findings[i].clone()
-            let sb: str = "  ! ${f.kind}  ·  ${f.project}  ·  ${f.a} -> ${f.b}  ·  ${f.detail}"
-            out.push(line(sb, if f.kind == "overlap" { 7u8 } else { 9u8 }))
+            let tone: u8 = if f.kind == "overlap" { 7u8 } else { 9u8 }
+            out.push(line("  ! ${f.kind}    ${f.project}    ${f.a} -> ${f.b}", tone))
+            out.push(line("      ${f.detail}", 1))
         }
     }
 
@@ -236,8 +260,7 @@ pub fn radar_lines(s: State) -> Vec<TuiLine> {
         let w: hemogram.radar.WorktreeView = r.worktrees[i].clone()
         if w.project != current {
             current = w.project.clone()
-            push_blank(mut out)
-            out.push(line("== ${w.project}", 8))
+            push_section(mut out, "== ${w.project}")
         }
         let marker: str = if w.active { "*" } else { "-" }
         let status: str = if !w.git_error.is_empty() {
@@ -245,16 +268,31 @@ pub fn radar_lines(s: State) -> Vec<TuiLine> {
         } else if w.dirty == 0u64 {
             "clean".clone()
         } else {
-            let st: str = "dirty ${w.dirty} (${w.staged}s, ${w.unstaged}u, ${w.untracked}?)"
-            st
+            "dirty ${w.dirty} (${w.staged}s, ${w.unstaged}u, ${w.untracked}?)"
         }
-        let sb: str = "  ${marker} ${w.task}  ·  ${status}  ·  branch ${w.branch}  ·  ${w.runtime}"
-        if w.conflicts > 0u64 { sb.push("  ·  ${w.conflicts} conflicts") }
-        if w.stale { sb.push("  ·  stale") }
-        if !w.claim_agent.is_empty() { sb.push("  ·  claimed @${w.claim_agent} until ${w.claim_until}") }
-        if !w.agent.is_empty() { sb.push("  ·  ${w.agent}") }
-        sb.push("  ·  last ${w.last_active}")
-        out.push(line(sb, 0))
+        let tone: u8 = if !w.claim_agent.is_empty() { 8u8 } else { 0u8 }
+        out.push(line("  ${marker} ${w.task}    ${status}    branch ${w.branch}    ${w.runtime}", tone))
+
+        let l2: str = ""
+        if !w.claim_agent.is_empty() {
+            l2.push("claimed @${w.claim_agent} until ${w.claim_until}")
+        }
+        if w.conflicts > 0u64 {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push("${w.conflicts} conflicts")
+        }
+        if w.stale {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push("stale")
+        }
+        if !w.agent.is_empty() {
+            if l2.len() > 0u64 { l2.push("    ") }
+            l2.push("${w.agent}")
+        }
+        if l2.len() > 0u64 { l2.push("    ") }
+        l2.push("last ${w.last_active}")
+        out.push(line("      ${l2}", 1))
+
         if w.files.len() > 0u64 {
             let fcap: u64 = std.num.min(w.files.len(), 3u64)
             let fb: str = "      files: "
@@ -276,59 +314,102 @@ pub fn radar_lines(s: State) -> Vec<TuiLine> {
 // ------------------------------------------------------------------ drawing
 pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     let lines: Vec<TuiLine> = if s.view == 1u8 { radar_lines(s) } else { project_lines(s) }
-    let detail_top: u32 = if s.view == 1u8 { s.radar_top.to_u32() } else { s.detail_top.to_u32() }
+    let top: u32 = if s.view == 1u8 { s.radar_top.to_u32() } else { s.detail_top.to_u32() }
+    let sel: Option<hemogram.model.ProjectResume> = selected_project(s)
+    let title_name: str = if sel is .Some(p) { (sel ?? p_default()).project.clone() } else { "no projects".clone() }
+    let title_base: str = if sel is .Some(p) { (sel ?? p_default()).base.clone() } else { "".clone() }
 
     v.col_keyed("root", width: .Fill, height: .Fill) { v =>
-        v.row_keyed("header", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: c_panel()) { v =>
-            v.text("HEMOGRAM", foreground: c_red_hot(), bold: true)
+        v.row_keyed("header", width: .Fill, height: .fixed(1), padding: .x(2), gap: 2, background: c_panel()) { v =>
+            v.text("◆ HEMOGRAM", foreground: c_red_hot(), bold: true)
             if s.view == 0u8 {
-                v.text("projects", foreground: c_violet(), bold: true)
+                v.text("projects", foreground: c_violet(), bold: true, underline: true)
                 v.text("radar", foreground: c_dim())
             } else {
                 v.text("projects", foreground: c_dim())
-                v.text("radar", foreground: c_violet(), bold: true)
+                v.text("radar", foreground: c_violet(), bold: true, underline: true)
             }
             v.spacer(.Fill, .fixed(1))
             v.text(s.resume.generated_at.clone(), foreground: c_dim())
         }
-        v.row_keyed("body", width: .Fill, height: .Fill, gap: 1) { v =>
+
+        v.row_keyed("body", width: .Fill, height: .Fill, gap: 2, padding: .xy(2, 1)) { v =>
             if s.view == 0u8 {
-                v.col_keyed("side", width: .fixed(34), height: .Fill, padding: .all(1)) { v =>
-                    v.text("PROJECTS", foreground: c_violet_deep(), bold: true)
-                    if s.resume.projects.len() == 0u64 {
-                        v.text("  (none)", foreground: c_dim())
+                v.col_keyed("side", width: .fixed(38), height: .Fill, padding: .xy(1, 1), background: c_panel(), border: .Rounded, border_color: c_border()) { v =>
+                    v.row_keyed("side-title", width: .Fill, height: .fixed(1)) { v =>
+                        v.text("PROJECTS", foreground: c_violet_deep(), bold: true)
+                        v.spacer(.Fill, .fixed(1))
+                        v.text("${s.resume.projects.len()}", foreground: c_dim())
                     }
-                    let sel: u64 = s.selected
+                    v.spacer(.Fill, .fixed(1))
+                    if s.resume.projects.len() == 0u64 { v.text("  (none)", foreground: c_dim()) }
+                    let selected: u64 = s.selected
                     for i in 0..s.resume.projects.len() {
                         let p: hemogram.model.ProjectResume = s.resume.projects[i].clone()
-                        let label: str = sidebar_label(p)
-                        if i == sel {
-                            v.text(label, foreground: c_text(), bold: true, reverse: true, width: .Fill, height: .fixed(1))
+                        let sub: str = "      ${sidebar_badges(p.clone())}"
+                        if i == selected {
+                            v.text(" ▸ ${p.project}", foreground: c_text(), bold: true, background: c_selected(), width: .Fill, height: .fixed(1))
+                            v.text(sub, foreground: c_dim(), background: c_selected(), width: .Fill, height: .fixed(1))
                         } else {
-                            v.text(label, foreground: c_text(), width: .Fill, height: .fixed(1))
+                            v.text("   ${p.project}", foreground: c_text(), width: .Fill, height: .fixed(1))
+                            v.text(sub, foreground: c_dim(), width: .Fill, height: .fixed(1))
+                        }
+                        if i + 1u64 < s.resume.projects.len() { v.spacer(.Fill, .fixed(1)) }
+                    }
+                }
+                v.col_keyed("detail-panel", width: .Fill, height: .Fill, padding: .xy(2, 1), background: c_panel(), border: .Rounded, border_color: c_border()) { v =>
+                    v.row_keyed("detail-title", width: .Fill, height: .fixed(1), gap: 2) { v =>
+                        v.text("◆ ${title_name}", foreground: c_violet(), bold: true)
+                        if !title_base.is_empty() { v.text(title_base, foreground: c_dim()) }
+                    }
+                    v.spacer(.Fill, .fixed(1))
+                    v.scroll("detail", width: .Fill, height: .Fill, offset_y: top, scrollbar: false) { v =>
+                        for i in 0..lines.len() {
+                            let ln: TuiLine = lines[i].clone()
+                            draw_tone(mut v, ln.text, ln.tone)
                         }
                     }
                 }
-                v.scroll("detail", width: .Fill, height: .Fill, offset_y: detail_top, scrollbar: false, padding: .xy(1, 1)) { v =>
-                    for i in 0..lines.len() {
-                        let ln: TuiLine = lines[i].clone()
-                        draw_tone(mut v, ln.text, ln.tone)
-                    }
-                }
             } else {
-                v.scroll("radar", width: .Fill, height: .Fill, offset_y: detail_top, scrollbar: false, padding: .xy(1, 1)) { v =>
-                    for i in 0..lines.len() {
-                        let ln: TuiLine = lines[i].clone()
-                        draw_tone(mut v, ln.text, ln.tone)
+                v.col_keyed("radar-panel", width: .Fill, height: .Fill, padding: .xy(2, 1), background: c_panel(), border: .Rounded, border_color: c_border()) { v =>
+                    v.row_keyed("radar-title", width: .Fill, height: .fixed(1), gap: 2) { v =>
+                        v.text("◆ WORKTREE RADAR", foreground: c_red(), bold: true)
+                        v.spacer(.Fill, .fixed(1))
+                        v.text(s.radar.generated_at.clone(), foreground: c_dim())
+                    }
+                    v.spacer(.Fill, .fixed(1))
+                    v.scroll("radar", width: .Fill, height: .Fill, offset_y: top, scrollbar: false) { v =>
+                        for i in 0..lines.len() {
+                            let ln: TuiLine = lines[i].clone()
+                            draw_tone(mut v, ln.text, ln.tone)
+                        }
                     }
                 }
             }
         }
-        v.row_keyed("footer", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: c_panel()) { v =>
-            v.text("j/k move · PgUp/PgDn scroll · home/end · tab view · r refresh · q quit", foreground: c_dim())
+
+        v.row_keyed("footer", width: .Fill, height: .fixed(1), padding: .x(2), gap: 2, background: c_panel()) { v =>
+            v.text("j/k", foreground: c_violet(), bold: true)
+            v.text("move", foreground: c_dim())
+            v.text("PgUp/PgDn", foreground: c_violet(), bold: true)
+            v.text("scroll", foreground: c_dim())
+            v.text("home/end", foreground: c_violet(), bold: true)
+            v.text("top/bottom", foreground: c_dim())
+            v.text("tab", foreground: c_violet(), bold: true)
+            v.text("view", foreground: c_dim())
+            v.text("r", foreground: c_violet(), bold: true)
+            v.text("refresh", foreground: c_dim())
+            v.text("q", foreground: c_violet(), bold: true)
+            v.text("quit", foreground: c_dim())
             v.spacer(.Fill, .fixed(1))
             v.text(s.msg.clone(), foreground: c_violet_deep())
         }
+    }
+}
+
+priv fn p_default() -> hemogram.model.ProjectResume {
+    hemogram.model.ProjectResume {
+        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
     }
 }
 
@@ -408,6 +489,23 @@ pub fn apply_key(mut s: State, ev: terminal.Event) -> KeyOut {
     KeyOut { action: tui.Action.None, refresh: false }
 }
 
+// ------------------------------------------------------------------ loading animation
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(s)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// One inline loading row: braille spinner + bold violet label + dim detail, redrawn with `\r`.
+priv fn loading_line(st: hemogram.style.Style, frame: u64, label: str, detail: str) needs { std.sys.Stdio } {
+    let glyph: str = tui.kit.spinner_glyph(frame, tui.kit.SpinnerStyle.Braille)
+    let out: str = "\r\u{1b}[2K  ${st.bold_red("◆")} ${st.red(glyph)}  ${st.bold_violet(label)}"
+    if !detail.is_empty() { out.push("  ${st.dim(detail)}") }
+    write_stdout(out)
+}
+
+priv fn clear_loading() needs { std.sys.Stdio } {
+    write_stdout("\r\u{1b}[2K\u{1b}[?25h")
+}
+
 // ------------------------------------------------------------------ live state
 /// Loads the live views: resume (OpenCode, Engram, Obsidian) and the worktree radar with claims.
 pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -422,6 +520,56 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     State {
         resume,
         radar,
+        roles: cfg.roles.clone(),
+        view: 0u8,
+        selected: 0u64,
+        detail_top: 0u64,
+        radar_top: 0u64,
+        msg: "loaded".clone(),
+    }
+}
+
+/// First load for `hemogram tui`: prints an animated spinner while the real sources are read and
+/// every candidate worktree is scanned one by one, then clears the splash for the alternate screen.
+pub fn load_state_animated() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let st: hemogram.style.Style = hemogram.style.resolve("auto")
+    write_stdout("\u{1b}[?25l\n")
+    write_stdout("  ${st.bold_red("◆ HEMOGRAM")}  ${st.dim("read-only context for OpenCode, Engram and Obsidian")}\n\n")
+
+    let cfg: hemogram.config.Config = hemogram.config.load_config()
+    let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3u64)
+    let frame: u64 = 0u64
+    loading_line(st, frame, "reading sources", "OpenCode  ·  Engram  ·  Obsidian")
+    let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+    let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+    let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+    // Give the first phase enough frames to read as motion even when the sources answer fast.
+    while frame < 9u64 {
+        loading_line(st, frame, "reading sources", "OpenCode  ·  Engram  ·  Obsidian")
+        std.time.sleep(std.time.millis(44i64))
+        frame += 1u64
+    }
+    let resume: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
+    let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+
+    let cands: Vec<hemogram.radar.Candidate> = hemogram.radar.candidates(oc, en)
+    let total: u64 = cands.len()
+    let wts: Vec<hemogram.radar.WorktreeView> = []
+    let done: u64 = 0u64
+    if total == 0u64 {
+        loading_line(st, frame, "scanning worktrees", "nothing recorded yet")
+    }
+    for c in cands {
+        wts.push(hemogram.radar.scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
+        done += 1u64
+        frame += 1u64
+        loading_line(st, frame, "scanning worktrees", "${done} / ${total}")
+    }
+    let radar_doc: hemogram.radar.RadarDoc = hemogram.radar.finish(cfg, ctx, active_claims, mut wts)
+    clear_loading()
+    State {
+        resume,
+        radar: radar_doc,
         roles: cfg.roles.clone(),
         view: 0u8,
         selected: 0u64,
@@ -465,7 +613,7 @@ pub fn run() -> u8 needs {
         std.sys.Stdio.eprintln("hemogram tui needs an interactive terminal (use: hemogram resume, or --json)")
         return 2u8
     }
-    let state: State = load_state()
+    let state: State = load_state_animated()
     let config: tui.RunConfig = tui.RunConfig { title: "Hemogram", mouse: false }
     let rt: tui.Runtime<Msg> = tui.Runtime.new<Msg>(100u16, 30u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake: terminal.WakeChannel = terminal.WakeChannel.open()
@@ -536,15 +684,16 @@ test "tui draws the project view with sidebar, detail and claims badge" {
     let app: tui.TestApp<Msg> = tui.TestApp.new<Msg>(150u16, 36u16)
     let n: u64 = app.draw() { v => draw(mut s, mut v) }
     assert n > 0u64
-    assert app.contains("HEMOGRAM")
+    assert app.contains("◆ HEMOGRAM")
     assert app.contains("PROJECTS")
     assert app.contains("apps")
-    assert app.contains("== apps")
+    assert app.contains("1 wt")
     assert app.contains("dev-342-fix")
     assert app.contains("claimed @odin")
     assert app.contains("Keep cursor pagination")
     assert app.contains("Add a regression test")
-    assert app.contains("q quit")
+    assert app.contains("WORKTREES")
+    assert app.contains("quit")
 }
 
 test "tui radar view draws findings, claims and dirty worktrees" {
@@ -552,13 +701,14 @@ test "tui radar view draws findings, claims and dirty worktrees" {
     st.view = 1u8
     let app: tui.TestApp<Msg> = tui.TestApp.new<Msg>(150u16, 36u16)
     let _ = app.draw() { v => draw(mut st, mut v) }
-    assert app.contains("Worktree radar")
+    assert app.contains("◆ WORKTREE RADAR")
     assert app.contains("CLAIMS")
     assert app.contains("@odin")
     assert app.contains("FINDINGS")
     assert app.contains("overlap")
     assert app.contains("dirty 3")
     assert app.contains("branch feat/dev-342")
+    assert app.contains("1 shared: src/a.ts")
 }
 
 test "keys move selection, switch views, scroll and ask for refresh" {
@@ -591,12 +741,15 @@ test "keys move selection, switch views, scroll and ask for refresh" {
     assert o6.action is tui.Action.Quit
 }
 
-test "sidebar label summarises counts" {
+test "sidebar badges and spinner glyphs" {
     let s: State = test_state()
     let p: hemogram.model.ProjectResume = s.resume.projects[0].clone()
-    let label: str = sidebar_label(p)
-    assert label.contains("apps")
-    assert label.contains("1 wt")
-    assert label.contains("2 todos")
-    assert label.contains("1 due")
+    let badges: str = sidebar_badges(p)
+    assert badges.contains("1 wt")
+    assert badges.contains("2 todos")
+    assert badges.contains("1 due")
+    let g0: str = tui.kit.spinner_glyph(0u64, tui.kit.SpinnerStyle.Braille)
+    let g1: str = tui.kit.spinner_glyph(1u64, tui.kit.SpinnerStyle.Braille)
+    assert g0.len() > 0u64
+    assert g0 != g1
 }
