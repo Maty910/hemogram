@@ -49,7 +49,7 @@ const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; 
 # heimdall = "review"
 
 # Match Obsidian notes to a project by folder prefix or keyword (path or title, case-insensitive).
-# [projects.web_app]
+# [projects.apps]
 # folders = ["apps/**"]
 # keywords = ["DEV-"]
 "#
