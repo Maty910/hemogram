@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
-  <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.20-a78bfa?style=flat-square">
+  <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.25-a78bfa?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.0-8b5cf6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.1-8b5cf6?style=flat-square">
 </p>
 
 <h1 align="center">Hemogram</h1>
@@ -73,7 +73,7 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
 
 ## Install
 
-Hemogram is built with [Blood](https://github.com/anomalyco/blood) **0.0.20** (early pre-alpha — `package.lock` pins the exact packages). You need Blood on `PATH` and Clang 16+ to link.
+Hemogram is built with [Blood](https://github.com/anomalyco/blood) **0.0.25** (early pre-alpha — `package.lock` pins the exact packages). You need Blood on `PATH` and Clang 16+ to link.
 
 ```sh
 # 1. Blood toolchain (see the Blood README for other platforms)
@@ -443,7 +443,7 @@ blood lint          # style and dead code (dependency advisories may appear)
 
 ## Status and roadmap
 
-`0.4.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.4.1` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
 - [x] Read-only adapters: OpenCode, Engram, Obsidian
 - [x] CLI: `resume`, `brief`, `usage`, `tasks`, `health`, `init`
