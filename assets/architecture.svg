@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-label="Hemogram architecture: read-only adapters over OpenCode, Engram, Obsidian and git feed the core, which powers the CLI, brief, worktree radar and MCP server">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d0c14"/>
+      <stop offset="100%" stop-color="#100c18"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8f8aa6"/>
+    </marker>
+    <style>
+      .t { font-family: 'Inter','Segoe UI',Helvetica,Arial,sans-serif; fill: #eceaf5; }
+      .m { font-family: 'JetBrains Mono','SFMono-Regular',Consolas,monospace; fill: #cfc9e6; }
+      .s { font-family: 'Inter','Segoe UI',Helvetica,Arial,sans-serif; fill: #9a95b3; }
+      .box { fill: #15131f; stroke: #ffffff; stroke-opacity: 0.10; }
+      .vio { stroke: #a78bfa; stroke-opacity: 0.55; fill: #1a1428; }
+      .red { stroke: #fb7185; stroke-opacity: 0.55; fill: #24121a; }
+      .grn { stroke: #4ade80; stroke-opacity: 0.45; fill: #101d17; }
+      .ln { stroke: #8f8aa6; stroke-opacity: 0.55; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="600" rx="22" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="598" rx="21" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- column labels -->
+  <text x="40" y="40" class="s" font-size="12" font-weight="700" letter-spacing="1.6">SOURCES · READ-ONLY</text>
+  <text x="360" y="40" class="s" font-size="12" font-weight="700" letter-spacing="1.6">ADAPTERS</text>
+  <text x="648" y="40" class="s" font-size="12" font-weight="700" letter-spacing="1.6">CORE</text>
+  <text x="920" y="40" class="s" font-size="12" font-weight="700" letter-spacing="1.6">SURFACES</text>
+
+  <!-- sources -->
+  <g>
+    <rect x="36" y="66" width="250" height="94" rx="14" class="box"/>
+    <text x="56" y="96" class="t" font-size="18" font-weight="700">OpenCode</text>
+    <text x="56" y="119" class="m" font-size="12">opencode.db · SQLite</text>
+    <text x="56" y="139" class="s" font-size="12">session_v2 · project · todo</text>
+
+    <rect x="36" y="180" width="250" height="94" rx="14" class="box"/>
+    <text x="56" y="210" class="t" font-size="18" font-weight="700">Engram</text>
+    <text x="56" y="233" class="m" font-size="12">engram.db · SQLite</text>
+    <text x="56" y="253" class="s" font-size="12">observations · worktree sessions</text>
+
+    <rect x="36" y="294" width="250" height="94" rx="14" class="box"/>
+    <text x="56" y="324" class="t" font-size="18" font-weight="700">Obsidian vault</text>
+    <text x="56" y="347" class="m" font-size="12">*.md · folders</text>
+    <text x="56" y="367" class="s" font-size="12">daily notes · notes · - [ ] tasks</text>
+
+    <rect x="36" y="408" width="250" height="94" rx="14" class="box"/>
+    <text x="56" y="438" class="t" font-size="18" font-weight="700">Git worktrees</text>
+    <text x="56" y="461" class="m" font-size="12">pkg/git · pure Blood</text>
+    <text x="56" y="481" class="s" font-size="12">branch · status · dirty paths</text>
+  </g>
+
+  <!-- adapters -->
+  <g>
+    <rect x="350" y="66" width="220" height="94" rx="14" class="vio"/>
+    <text x="370" y="100" class="m" font-size="15" font-weight="700">opencode.blood</text>
+    <text x="370" y="123" class="s" font-size="12">bsqlite · read-only</text>
+    <text x="370" y="141" class="s" font-size="12">sessions, todos, worktrees</text>
+
+    <rect x="350" y="180" width="220" height="94" rx="14" class="vio"/>
+    <text x="370" y="214" class="m" font-size="15" font-weight="700">engram.blood</text>
+    <text x="370" y="237" class="s" font-size="12">bsqlite · read-only</text>
+    <text x="370" y="255" class="s" font-size="12">memories, review due</text>
+
+    <rect x="350" y="294" width="220" height="94" rx="14" class="vio"/>
+    <text x="370" y="328" class="m" font-size="15" font-weight="700">vault.blood</text>
+    <text x="370" y="351" class="s" font-size="12">std.sys.Fs walk</text>
+    <text x="370" y="369" class="s" font-size="12">notes, daily notes, tasks</text>
+
+    <rect x="350" y="408" width="220" height="94" rx="14" class="red"/>
+    <text x="370" y="442" class="m" font-size="15" font-weight="700">radar.blood</text>
+    <text x="370" y="465" class="s" font-size="12">+ pkg/git + config.blood</text>
+    <text x="370" y="483" class="s" font-size="12">collision findings</text>
+  </g>
+
+  <!-- arrows sources -> adapters -->
+  <path d="M288 113 H342" class="ln"/>
+  <path d="M288 227 H342" class="ln"/>
+  <path d="M288 341 H342" class="ln"/>
+  <path d="M288 455 H342" class="ln"/>
+
+  <!-- core -->
+  <rect x="640" y="112" width="220" height="400" rx="18" fill="#13111d" stroke="#a78bfa" stroke-opacity="0.4"/>
+  <text x="662" y="148" class="m" font-size="16" font-weight="700" fill="#ddd6fe">core.blood</text>
+  <text x="662" y="172" class="s" font-size="12">aggregation · integer cents</text>
+  <line x1="662" y1="192" x2="838" y2="192" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g class="m" font-size="13">
+    <text x="662" y="226">build_resume()</text>
+    <text x="662" y="256">build_usage()</text>
+    <text x="662" y="286">build_tasks()</text>
+    <text x="662" y="316">build_health()</text>
+    <text x="662" y="346">radar.build()</text>
+  </g>
+  <line x1="662" y1="366" x2="838" y2="366" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g class="s" font-size="12">
+    <text x="662" y="392">JSON views: @derive(std.Json)</text>
+    <text x="662" y="414">config: TOML · env overrides</text>
+    <text x="662" y="436">project + worktree grouping</text>
+    <text x="662" y="458">role map · vault rules</text>
+    <text x="662" y="480">common to every surface</text>
+  </g>
+
+  <!-- arrows adapters -> core -->
+  <path d="M580 113 H632" class="ln"/>
+  <path d="M580 227 H632" class="ln"/>
+  <path d="M580 341 H632" class="ln"/>
+  <path d="M580 455 H632" class="ln"/>
+
+  <!-- surfaces -->
+  <g>
+    <rect x="930" y="66" width="236" height="86" rx="14" class="box"/>
+    <text x="950" y="98" class="t" font-size="17" font-weight="700">CLI</text>
+    <text x="950" y="120" class="m" font-size="12">resume · usage · tasks</text>
+    <text x="950" y="138" class="m" font-size="12">worktrees · health · brief</text>
+
+    <rect x="930" y="168" width="236" height="86" rx="14" class="box"/>
+    <text x="950" y="200" class="t" font-size="17" font-weight="700">MCP server</text>
+    <text x="950" y="222" class="m" font-size="12">hemogram mcp</text>
+    <text x="950" y="240" class="s" font-size="12">stdio · JSON-RPC 2.0 · 5 tools</text>
+
+    <rect x="930" y="270" width="236" height="86" rx="14" class="grn"/>
+    <text x="950" y="302" class="t" font-size="17" font-weight="700">Brief</text>
+    <text x="950" y="324" class="m" font-size="12">Markdown context pack</text>
+    <text x="950" y="342" class="s" font-size="12">paste into an agent session</text>
+
+    <rect x="930" y="372" width="236" height="86" rx="14" fill="#15131f" stroke="#ffffff" stroke-opacity="0.10" stroke-dasharray="5 5"/>
+    <text x="950" y="404" class="t" font-size="17" font-weight="700">TUI · pkg/tui</text>
+    <text x="950" y="426" class="m" font-size="12">planned</text>
+    <text x="950" y="444" class="s" font-size="12">same views, navigable</text>
+  </g>
+
+  <!-- arrows core -> surfaces -->
+  <path d="M868 140 H922" class="ln"/>
+  <path d="M868 211 H922" class="ln"/>
+  <path d="M868 313 H922" class="ln"/>
+  <path d="M868 415 H922" class="ln" stroke-dasharray="4 4"/>
+
+  <!-- footer -->
+  <text x="36" y="556" class="s" font-size="12">No daemon · no network · no writes: SQLite files, Markdown and git are only read. Single native binary built with Blood 0.0.20.</text>
+  <text x="36" y="576" class="m" font-size="11" fill="#fb7185">render.blood + style.blood (red / violet ANSI) sit on top of every text surface</text>
+</svg>

@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-27
 
-- ANSI color for human output (`resume`, `usage`, `tasks`, `health`): project headers, runtimes, agents and roles, costs, memory kinds, due reviews, priorities, tags, health status and warnings.
-- `--color auto|always|never` and `--no-color`. `auto` colors only on a terminal and respects `NO_COLOR` and `TERM=dumb`; `--json`, `--jsonl`, MCP replies and `brief` are never colored.
-- New `style.blood` module (`Style.plain()`/`Style.colored()`, `strip_ansi`); renderers take a `Style` and plain output equals colored output with escapes stripped. 24 unit tests.
+- **Worktree radar**: `hemogram worktrees [--project P] [--json | --jsonl]` and the MCP tool `hemogram_worktrees`. Merges worktrees seen in OpenCode and Engram sessions and reads branch, staged/unstaged/untracked paths and conflicts with Blood's pure `pkg/git` library (no git binary, no index writes). Flags `overlap` (shared dirty paths), `same_task` (same issue key), `stale` dirty worktrees (older than `stale_days`, default 14) and `active` ones (within `active_minutes`, default 120).
+- **Red and violet palette**: terminal colors now use bright red (Blood) and violet accents with the existing bold/dim structure. Human output stays optional: `--color auto|always|never`, `--no-color`, `NO_COLOR`, `TERM=dumb`; `brief`, `--json`, `--jsonl` and MCP replies are always plain.
+- **README overhaul**: hero banner, architecture diagram, CLI/radar/MCP reference, configuration and roadmap.
+- New dependencies: Blood's `git` package (with `diff` and `walk` grants). 29 unit tests.
 
 ## 0.1.0 — 2026-12-23
 
