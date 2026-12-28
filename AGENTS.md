@@ -10,6 +10,7 @@ blood test                 # inner loop (unit tests live beside the code)
 blood check                # finish gate: types, ownership, effects
 blood lint                 # finish gate: style; dependency advisories may appear
 blood build -o hemogram    # release binary
+# interactive check: hemogram tui  (needs a real TTY; tests cover it headlessly via tui.TestApp)
 ```
 
 Read Blood's own `skills/blood/SKILL.md` before changing `.blood` files. Blood has no `use`,
@@ -39,7 +40,9 @@ and Engram worktree candidates and reads branch + dirty status with Blood's pure
 library (no git binary, no index writes). `claims.blood` stores short-lived leases in
 `<state_dir>/claims.json` (issue-key matching, conflict/force, atomic save); `radar.blood` shows
 claims and `mcp.blood` exposes `hemogram_claims`, `hemogram_claim` and `hemogram_release`.
-`main.blood` parses flags and dispatches.
+`tui_screen.blood` is `hemogram tui` on `pkg/tui` (dep declared in `package.blood`, needs the
+`terminal` grants): project sidebar + detail and a radar view, redrawn from the same documents;
+its keys/drawing are tested headlessly with `tui.TestApp`. `main.blood` parses flags and dispatches.
 
 ## Known limits
 
