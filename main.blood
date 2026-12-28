@@ -2,9 +2,9 @@
 /// short-lived worktree claims stored in Hemogram's own state directory.
 namespace hemogram
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.4.0"
 
-const HELP: str = r#"hemogram 0.3.0 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.4.0 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
@@ -27,6 +27,9 @@ usage:
       Release matching active claims (all agents when --agent is omitted).
   hemogram health [--json]
       Source status, database sizes and warnings.
+  hemogram tui
+      Interactive terminal UI: project sidebar + detail pane, and a worktree radar
+      view with claims. Needs a TTY; keys: j/k, PgUp/PgDn, home/end, tab, r, q.
   hemogram mcp
       Start the MCP server on stdio (newline-delimited JSON-RPC 2.0).
   hemogram init
@@ -313,6 +316,12 @@ pub fn main() -> u8 {
         }
         if cmd == "mcp" {
             return hemogram.mcp.serve(VERSION)
+        }
+        if cmd == "tui" {
+            let code: u8 = provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+                hemogram.tui_screen.run()
+            }
+            return code
         }
 
         let defaults: Opts = if cmd == "usage" {
