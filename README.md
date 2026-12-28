@@ -1,27 +1,45 @@
-# Hemogram
+<p align="center">
+  <img src="assets/banner.svg" alt="Hemogram: read-only context for OpenCode, Engram and Obsidian, written in Blood" width="100%">
+</p>
 
-**A read-only lens over your OpenCode sessions, Engram memories and Obsidian vault — written in [Blood](https://blood-lang.org).**
+<p align="center">
+  <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
+  <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.20-a78bfa?style=flat-square">
+  <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-8b5cf6?style=flat-square">
+</p>
 
-Your agents already leave a trail: OpenCode records every session, worktree, todo and dollar; Engram keeps the decisions and discoveries that survived; Obsidian holds the journal, the notes and the open checkboxes. Hemogram joins those three local stores **by project and by worktree** and answers two questions in one command, or through MCP:
+<h1 align="center">Hemogram</h1>
 
-- *Where did I leave off, and what do I already know about this?*
-- *What is still open, what does it cost, and is the vault in sync?*
+<p align="center"><strong>A read-only lens over your OpenCode sessions, Engram memories and Obsidian vault — written in <a href="https://blood-lang.org">Blood</a>.</strong></p>
 
-It is a single native binary with no runtime and no daemon. It opens every source **read-only**: it never writes to `opencode.db`, `engram.db` or your vault.
+---
 
-```sh
-$ hemogram resume --project web_app --limit 2
+## Why Hemogram
+
+Your work is already recorded in three places, but nothing connects them:
+
+- **OpenCode** knows what ran: sessions, worktrees, agents, models, todos, cost.
+- **Engram** knows what survived: decisions, discoveries, patterns, review dates.
+- **Obsidian** knows what you wrote: daily notes, journal checkboxes, meeting notes.
+
+Hemogram joins the three **by project and by worktree**, and adds a fourth lens over your disk: a **worktree radar** that reads each worktree's branch and dirty files with Blood's pure git library, so two parallel tasks do not silently step on each other.
+
+It is one native binary with no runtime, no daemon and no network. It opens every source **read-only** — it never writes to `opencode.db`, `engram.db`, your vault, or any git index.
+
+```console
+$ hemogram resume --project apps --limit 2
 sources: opencode ok engram ok vault ok
 
 journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
   - [ ] Book the dentist #health
   - [ ] Finish the quarterly report
 
-== web_app  /home/dev/workspace/WEB_APP
+== apps  /home/dev/workspace/apps
   worktrees
     task-142-pagination-fix  opencode  4 sessions  last 2h  odin (plan)  Pagination audit  $1.20
     task-157-copy-review  claude  3 memory sessions  last 1d
-    main  opencode  74 sessions  last 3d  odin (plan)  Weekly triage  $2.23
+    main  opencode  12 sessions  last 3d  odin (plan)  Weekly triage  $0.42
   recent sessions
     2026-12-23 13:12  odin (plan)  gpt-5.5  task-142-pagination-fix  Pagination audit  $0.42
   memory (Engram) · 1 review due
@@ -34,15 +52,22 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
     - [ ] Confirm the staging deploy  — apps/sprint.md
 ```
 
-## Why three sources
+---
 
-| Source | Default path | What Hemogram reads | What it never touches |
-| --- | --- | --- | --- |
-| **OpenCode** (`2.x`, schema `session_v2`, tested on 2.6.7) | `~/.local/share/opencode/opencode.db` | `session_v2`, `project`, `todo` | credentials, messages, parts, prompts |
-| **Engram** (`3.x`, tested on 3.7.0) | `~/.engram/engram.db` | `observations` (without auto `session_summary` rows), worktree rows of `sessions` | settings, sync state, prompts |
-| **Obsidian** | auto-detected under `~/Documents`, or configured | `*.md` notes: open checkboxes, daily notes, paths and titles | hidden folders (`.obsidian`, `.trash`), attachments, `*.transcript.md` |
+## Contents
 
-Each adapter is small and independent. If one store is missing or has an unknown schema, the other two still answer and `hemogram health` tells you exactly which one failed and why.
+- [Install](#install)
+- [How it works](#how-it-works)
+- [CLI](#cli)
+- [Worktree radar](#worktree-radar)
+- [MCP server](#mcp-server)
+- [Configuration](#configuration)
+- [Terminal colors](#terminal-colors)
+- [Health](#health)
+- [Project layout](#project-layout)
+- [Status and roadmap](#status-and-roadmap)
+
+---
 
 ## Install
 
@@ -58,55 +83,119 @@ git clone https://github.com/Maty910/hemogram && cd hemogram
 blood test
 blood build -o ~/.local/bin/hemogram
 hemogram health
+
+# 3. Optional config template (never overwrites)
+hemogram init
 ```
 
-Then optionally create a config template:
+> **Requirements at a glance:** a local OpenCode 2.x database (`session_v2`, tested on 2.6.7); Engram 3.x and an Obsidian vault are optional — missing sources are reported, never fatal.
 
-```sh
-hemogram init    # writes ~/.config/hemogram/config.toml (never overwrites)
-```
+---
 
-## CLI
+## How it works
 
-```text
-hemogram resume  [--project P] [--limit N] [--json | --jsonl]   # journal + per-project worktrees, sessions, memories, todos, notes, tasks
-hemogram brief   [--project P] [--limit N] [--json]             # the same as Markdown to paste into an agent session
-hemogram usage   [--days N] [--json | --jsonl]                  # cost, tokens and runs per project, agent role and model
-hemogram tasks   [--project P] [--since N] [--json | --jsonl]   # open checkboxes from the vault
-hemogram health  [--json]                                       # source status, database sizes, free pages, warnings
-hemogram mcp                                                    # MCP server over stdio (JSON-RPC 2.0, one message per line)
-hemogram init                                                   # write a config template
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="Architecture: read-only adapters over OpenCode, Engram, Obsidian and git worktrees feed core.blood, which powers the CLI, brief, MCP server and the planned TUI" width="100%">
+</p>
 
-- `--project P` matches a lowercase project key or any substring of it (`web_app`, `finance`, `mobile`). Without it, `resume` shows the 8 most recently active projects; `--json` lists every project.
-- `--limit N` sets how many sessions, memories, todos, notes and tasks are shown per project (default 3, max 20). Worktree lists are capped at 8 lines in text output; JSON has all of them.
-- `--days 0` (usage) means all time. `--since N` (tasks) keeps only tasks from notes dated within the last `N` days; undated tasks are left out in that mode.
-- `--jsonl` prints one JSON object per line — ideal for `bjq` from the Blood tool suite:
+| Source | Default path | What Hemogram reads | What it never touches |
+| --- | --- | --- | --- |
+| **OpenCode** | `~/.local/share/opencode/opencode.db` | `session_v2`, `project`, `todo` | credentials, messages, parts, prompts |
+| **Engram** | `~/.engram/engram.db` | `observations` (without auto `session_summary` rows), worktree rows of `sessions` | settings, sync state, prompts |
+| **Obsidian** | auto-detected under `~/Documents`, or configured | `*.md` notes: open checkboxes, daily notes, paths and titles | hidden folders (`.obsidian`, `.trash`), attachments, `*.transcript.md` |
+| **Git worktrees** | paths recorded by the two databases | branch, staged/unstaged/untracked paths via `pkg/git` | index, refs, any file in the repository |
 
-```sh
-hemogram tasks --since 7 --jsonl | bjq -r '"\(.date)  \(.text)"'
-hemogram resume --json       | bjq '.projects[] | {project, worktrees: (.worktrees | length)}'
-```
-
-- `--color auto|always|never` (or `--no-color`) adds ANSI color to the human output of `resume`, `usage`, `tasks` and `health`. `brief` always stays plain Markdown, and `--json`, `--jsonl` and MCP replies are never colored. `auto` (the default) colors only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`; `always` paints through a pipe, `never` disables. Colors highlight project headers, runtimes, agents and roles, costs, memory kinds, due reviews, priorities, tags and health status/warnings:
-
-```sh
-hemogram resume --color=always | less -R
-```
-
-### Worktrees, not just projects
-
-A project key comes from the repository root, so a worktree is grouped under its real project and shown as its own task:
+Each adapter is small and independent. When both OpenCode and Engram touched a worktree, it is shown once as `mixed`. Worktrees are grouped under their real repository and appear as their own task:
 
 - `<repo>/.claude/worktrees/<slug>` → task `<slug>`
 - `~/.local/share/opencode/worktree/<hash>/<slug>` → task `<slug>`, repository from the OpenCode project row
 - the main checkout → task `main`
 
-A worktree seen only in Engram's recorded session directories (for example a Claude worktree with no OpenCode session yet) still shows up with runtime `claude` and its memory-session count. When both runtimes touched the same slug it reads `mixed`.
+---
+
+## CLI
+
+```console
+hemogram resume    [--project P] [--limit N] [--json | --jsonl]   # journal + worktrees, sessions, memories, todos, notes, tasks
+hemogram brief     [--project P] [--limit N] [--json]             # the same as Markdown to paste into an agent session
+hemogram usage     [--days N] [--json | --jsonl]                  # cost, tokens and runs per project, agent role and model
+hemogram tasks     [--project P] [--since N] [--json | --jsonl]   # open checkboxes from the vault
+hemogram worktrees [--project P] [--json | --jsonl]               # radar: branch, dirty files, collisions, stale worktrees
+hemogram health    [--json]                                       # source status, database sizes, free pages, warnings
+hemogram mcp                                                      # MCP server over stdio (JSON-RPC 2.0, one message per line)
+hemogram init                                                     # write a config template
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--project P` | Lowercase project key or any substring (`apps`, `finance`, `ledger`). Without it, `resume` shows the 8 most recently active projects; `--json` lists all. |
+| `--limit N` | Sessions, memories, todos, notes and tasks per project (default 3, max 20). For `worktrees`, worktree lines per project (default 12). |
+| `--days N` | `usage` window in days (default 30; `0` = all time). |
+| `--since N` | `tasks` only from notes dated within the last `N` days; undated tasks are left out in that mode. |
+| `--json` / `--jsonl` | Whole document, or one JSON object per line. Never colored. |
+| `--color auto\|always\|never`, `--no-color` | ANSI color for `resume`, `usage`, `tasks`, `health`, `worktrees` (default: `auto`). |
+
+**Pipe `--json` into `bjq`** (from the [Blood tool suite](https://blood-lang.org); `jq` works too):
+
+```sh
+hemogram tasks --since 7 --jsonl | bjq -r '"\(.date)  \(.text)"'
+hemogram resume --json           | bjq '.projects[] | {project, worktrees: (.worktrees | length)}'
+hemogram worktrees --json        | bjq '.findings[] | "\(.kind): \(.a) -> \(.b) — \(.detail)"'
+```
+
+<details>
+<summary>Install <code>bjq</code> (optional)</summary>
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://blood-lang.org/install-bjq.sh -o /tmp/install-bjq.sh
+sh /tmp/install-bjq.sh
+```
+
+</details>
+
+---
+
+## Worktree radar
+
+`hemogram worktrees` answers one question before an agent opens another branch: **“is anyone already working on this, and where?”**
+
+It finds candidates in the OpenCode and Engram session directories, then reads each existing worktree with Blood's own read-only git library (`pkg/git`: refs, index and working-tree status, `.gitignore` via `pkg/walk`). No `git` binary is spawned and nothing in the repository is written.
+
+```console
+$ hemogram worktrees --project apps
+Hemogram worktrees · 2026-12-23 15:20 · active within 120m · stale after 14d
+1 active · 2 dirty · 1 stale · 2 findings
+
+findings
+  ! overlap   apps  task-142-pagination-fix -> task-150-copy-review  1 shared: src/reports/table.ts
+  ! same_task apps  task-142-pagination-a -> task-142-pagination-b  both target task-142
+
+== apps
+  * task-142-pagination-fix  branch feat/task-142  opencode  last 2h  odin  dirty 3 (1 staged, 1 unstaged, 1 untracked)
+      files: src/reports/table.ts, src/api/pagination.ts (+1 more)
+  - task-150-copy-review  branch fix/copy  claude  last 5d  dirty 1 (1 unstaged)  stale
+      files: src/reports/table.ts
+  - cosmic-orchid  branch feat/audit  mixed  last 9d  clean
+```
+
+| Concept | Rule |
+| --- | --- |
+| **active** (`*`) | Last session activity within `active_minutes` (default 120). |
+| **dirty** | Changed files that are not hidden (`.claude/`, `.env`) and not untracked directories (generated output). |
+| **overlap** | Two worktrees of the same project with at least one shared dirty path. |
+| **same_task** | Two worktrees whose slugs share an issue key (`dev-342-*` → `dev-342`). |
+| **stale** | Dirty worktree with no session activity for `stale_days` (default 14). |
+| **path missing** / **not a git worktree** | Shown explicitly instead of silently dropping the candidate. |
+
+The radar is also exposed as the MCP tool `hemogram_worktrees`, so an agent can call it before creating a branch. Full data is available with `--json` (counts, branches, paths, per-file list up to 64 entries, findings with details).
+
+> **Roadmap:** explicit claims/leases (`hemogram claim`) and a TUI screen built on the same radar data.
+
+---
 
 ## MCP server
 
-`hemogram mcp` speaks newline-delimited JSON-RPC 2.0 on stdin/stdout, which is exactly the MCP stdio transport. Register it like any other local MCP server in `opencode.json` (OpenCode 2.x layout, same as Engram):
+`hemogram mcp` speaks newline-delimited JSON-RPC 2.0 on stdin/stdout — the MCP stdio transport. Register it like any other local MCP server in `opencode.json` (OpenCode 2.x layout):
 
 ```json
 {
@@ -122,16 +211,18 @@ A worktree seen only in Engram's recorded session directories (for example a Cla
 }
 ```
 
-Tools exposed:
-
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `hemogram_resume` | `project?`, `limit?` | The same text as `hemogram resume` (journal, worktrees, sessions, memories, todos, notes, tasks). |
-| `hemogram_usage` | `days?` | The same text as `hemogram usage`. |
-| `hemogram_tasks` | `project?`, `since?` | The same text as `hemogram tasks`. |
-| `hemogram_health` | — | The same text as `hemogram health`. |
+| `hemogram_resume` | `project?`, `limit?` | Journal + worktrees, sessions, memories, todos, notes, tasks per project. |
+| `hemogram_usage` | `days?` | Cost, tokens and runs per project, agent role and model. |
+| `hemogram_tasks` | `project?`, `since?` | Open vault checkboxes, dated notes first. |
+| `hemogram_worktrees` | `project?` | Worktree radar: branch, dirty status, collision findings. |
+| `hemogram_health` | — | Source status, sizes, free pages, warnings. |
 
-The trait boundary is deliberate: `jsonrpc.Handler` is pure, so `serve` prepares each `tools/call` result outside the handler and the handler only frames the reply. A smoke test that needs no OpenCode session:
+Every reply is plain text wrapped as one MCP text content block; `tools/call` for an unknown tool returns `isError: true`.
+
+<details>
+<summary>Smoke test without an OpenCode session</summary>
 
 ```sh
 printf '%s\n' \
@@ -139,6 +230,10 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' | hemogram mcp
 ```
+
+</details>
+
+---
 
 ## Configuration
 
@@ -150,6 +245,8 @@ Everything is optional. Precedence: defaults → `~/.config/hemogram/config.toml
 # engram_db = "~/.engram/engram.db"
 # vault = "~/Documents/MyVault"      # auto-detected under ~/Documents when omitted
 # daily_folder = "Daily Notes"
+# active_minutes = 120               # worktree radar: activity window
+# stale_days = 14                    # worktree radar: dirty worktrees older than this are stale
 
 # Agent names recorded by OpenCode → roles shown next to them.
 [roles]
@@ -158,9 +255,9 @@ thor = "build"
 heimdall = "review"
 
 # Match Obsidian notes to a project: folders by path prefix, keywords by note title (case-sensitive).
-[projects.web_app]
-folders = ["apps/**"]
-keywords = ["DEV-", "Web App"]
+[projects.apps]
+folders = ["apps/**", "meeting-notes/**"]
+keywords = ["TASK-", "Reports"]
 ```
 
 | Environment variable | Overrides |
@@ -170,13 +267,40 @@ keywords = ["DEV-", "Web App"]
 | `HEMOGRAM_VAULT` | Obsidian vault path |
 | `HEMOGRAM_CONFIG` | Config file path |
 
-Notes are assigned to a project by its rule when one exists (folders match the path prefix, keywords match the note title), otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `DEV-` do not match words like `dev-remoto`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.
+Notes are assigned to a project by its rule when one exists, otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `TASK-` do not match words like `task-list`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.
+
+---
+
+## Terminal colors
+
+Human output uses a **red** (Blood) and **violet** palette with bold structure and dim secondary text:
+
+| Element | Color |
+| --- | --- |
+| Project headers, section titles, models, memory kinds, note paths, tags, `claude` runtime | violet |
+| Journal header, worktree slugs, `opencode` runtime, topic keys, findings, high priority, unavailable sources | red |
+| Costs and `ok` / `clean` | green |
+| Roles, review-due flags, warnings, priorities, stale | yellow |
+| Dates, counts, paths, checkboxes, secondary text | dim |
+| Active markers, tool titles, headings | bold |
+
+```sh
+hemogram resume --limit 2              # colored automatically in a terminal
+hemogram usage --days 30 --color=always | less -R
+hemogram worktrees --no-color          # plain text
+```
+
+- `auto` (default) colors only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`. `always` paints through a pipe; `never` disables.
+- `brief`, `--json`, `--jsonl` and MCP replies are **never** colored — the brief stays clean Markdown to paste into an agent session.
+- Plain output is byte-for-byte the colored output with escape sequences stripped (a unit test enforces it).
+
+---
 
 ## Health
 
 `hemogram health` reports sizes, schema detection and warnings:
 
-```text
+```console
 Hemogram health: ok
 
 opencode  ok  /home/you/.local/share/opencode/opencode.db
@@ -191,24 +315,28 @@ warnings
   - 183 Engram memories are due for review
 ```
 
-The file size and free-page numbers come from the 100-byte SQLite header, read with a single positioned read — the 12 GB database is never scanned for this. Hemogram does not run `VACUUM`; that needs an exclusive lock and should be done with OpenCode closed.
+The file size and free-page ratio come from the 100-byte SQLite header, read with one positioned read — the database is never scanned for this. Hemogram does not run `VACUUM`; that needs an exclusive lock and should be done with OpenCode closed.
 
-## How it is built
+---
+
+## Project layout
 
 | File | Role |
 | --- | --- |
 | `opencode.blood` | Read-only `bsqlite` adapter: sessions + project base, worktree split, open todos, model id from the JSON column. |
 | `engram.blood` | Read-only `bsqlite` adapter: memories (no `session_summary`), review-due flags, worktree session directories. |
 | `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`. |
-| `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules and agent roles. |
+| `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings. |
+| `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules, agent roles, radar windows. |
 | `core.blood` | Aggregation into views: resume, usage, health, tasks. Sorting and totals use integer cents. |
 | `model.blood` | `@derive(std.Json)` views shared by `--json` and tests. |
-| `style.blood` | ANSI palette and `Style` (`plain`/`colored`), `NO_COLOR`/TTY resolution, `strip_ansi` for tests. |
-| `render.blood` | Text and Markdown renderers; every function takes a `Style`, so plain output is the colored text minus escapes. |
+| `style.blood` | Red/violet ANSI palette, `Style` (`plain`/`colored`), `NO_COLOR`/TTY resolution, `strip_ansi`. |
+| `render.blood` | Text and Markdown renderers; every function takes a `Style`, so plain output is colored output minus escapes. |
 | `mcp.blood` | `pkg/jsonrpc` handler + stdio framing for the MCP server. |
 | `main.blood` | CLI parsing and dispatch. |
+| `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, 24 cases) and never touch your real databases: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, renderers (plain and colored, proving ANSI adds no visible text) and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **29 cases**) and never touch your real databases: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, renderers (plain and colored) and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
@@ -216,17 +344,26 @@ blood check         # types and ownership
 blood lint          # style and dead code (dependency advisories may appear)
 ```
 
+---
+
 ## Status and roadmap
 
-`0.1.0` — first working cut. Verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.2.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
-Planned, roughly by value:
+- [x] Read-only adapters: OpenCode, Engram, Obsidian
+- [x] CLI: `resume`, `brief`, `usage`, `tasks`, `health`, `init`
+- [x] MCP server over stdio (five tools)
+- [x] JSON / JSONL output for `bjq`
+- [x] Terminal colors (red / violet palette, `--color`, `NO_COLOR`)
+- [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees)
+- [ ] Explicit claims / leases (`hemogram claim`) checked by agents before opening a worktree
+- [ ] Terminal UI with Blood's `pkg/tui`
+- [ ] Session-start brief hook and optional vault index for very large vaults
 
-- **Worktree claim + conflict radar**: spot two active worktrees of the same repository and stale/orphan worktrees before an agent opens another one.
-- **Terminal UI** with Blood's own `pkg/tui`: worktrees, journal tasks and memories in one screen (native `pkg/ui` later; it needs `wgpu-native` and Vulkan headers on Linux).
-- **Session-start brief** injected by an editor/agent hook.
-- **Index cache** for very large vaults and an FTS pass over note text.
+See [CHANGELOG.md](CHANGELOG.md) for the release history.
+
+---
 
 ## License
 
-MIT © 2026 Matías Chacón. Built with [Blood](https://github.com/anomalyco/blood), its `bsqlite`, `jsonrpc` and `toml` packages.
+MIT © 2026 Matías Chacón. Built with [Blood](https://github.com/anomalyco/blood), its `bsqlite`, `jsonrpc`, `toml` and `git` packages.
