@@ -243,6 +243,67 @@ pub fn render_tasks(doc: hemogram.model.TasksDoc, st: hemogram.style.Style) -> s
     out
 }
 
+/// Text for `hemogram worktrees`: findings first, then worktrees grouped by project.
+pub fn render_worktrees(doc: hemogram.radar.RadarDoc, st: hemogram.style.Style, now_ms: i64, limit: u64) -> str needs { std.sys.Clock } {
+    let out: str = "${st.bold("Hemogram worktrees")} · ${doc.generated_at} · active within ${doc.active_minutes}m · stale after ${doc.stale_days}d\n"
+    out.push("${doc.active} active · ${doc.dirty} dirty · ${doc.stale} stale · ${doc.findings.len()} findings\n")
+    if doc.findings.len() > 0 {
+        out.push(st.bold_yellow("\nfindings\n"))
+        for f in doc.findings {
+            let kind: str = if f.kind == "overlap" { st.bold_red(f.kind) } else { st.bold_yellow(f.kind) }
+            out.push("  ${st.bold_red("!")} ${kind}  ${st.bold(f.project)}  ${f.a} ${st.dim("->")} ${f.b}  ${st.dim(f.detail)}\n")
+        }
+    }
+    let shown_in_project: u64 = 0
+    let current: str = ""
+    for w in doc.worktrees {
+        if w.project != current {
+            current = w.project.clone()
+            shown_in_project = 0
+            out.push("\n${st.bold("== ${w.project}")}\n")
+        }
+        shown_in_project += 1
+        if shown_in_project > limit { continue }
+        let marker: str = if w.active { st.bold_red("*") } else { st.dim("-") }
+        out.push("  ${marker} ${st.bold(w.task)}  ${st.dim("branch ${w.branch}")}  ${runtime_tag(st, w.runtime)}  last ${hemogram.util.ago(now_ms, w.last_active_ms)}")
+        if !w.agent.is_empty() { out.push("  ${st.bold(w.agent)}") }
+        if !w.git_error.is_empty() {
+            out.push("  ${st.red(w.git_error)}")
+        } else if w.dirty == 0u64 {
+            out.push("  ${st.green("clean")}")
+        } else {
+            out.push("  ${st.yellow("dirty ${w.dirty}")}")
+            if w.conflicts > 0u64 { out.push(" ${st.bold_red("${w.conflicts} conflict(s)")}") }
+            let parts: str = ""
+            if w.staged > 0u64 { parts.push("${w.staged} staged") }
+            if w.unstaged > 0u64 {
+                if parts.len() > 0 { parts.push(", ") }
+                parts.push("${w.unstaged} unstaged")
+            }
+            if w.untracked > 0u64 {
+                if parts.len() > 0 { parts.push(", ") }
+                parts.push("${w.untracked} untracked")
+            }
+            if parts.len() > 0 { out.push(st.dim(" (${parts})")) }
+        }
+        if w.stale { out.push("  ${st.yellow("stale")}") }
+        out.push("\n")
+        if w.files.len() > 0 {
+            let cap: u64 = std.num.min(w.files.len(), 4u64)
+            let list: str = ""
+            for k in 0..cap {
+                if k > 0 { list.push(", ") }
+                list.push(w.files[k].clone())
+            }
+            out.push("      ${st.dim("files: ${list}")}")
+            if w.files.len() > cap { out.push(st.dim(" (+${w.files.len() - cap} more)")) }
+            out.push("\n")
+        }
+    }
+    // Hidden overflow note per project is omitted; limit only trims the tail of each group.
+    out
+}
+
 priv fn has_escape(s: str) -> bool {
     for i in 0..s.len() {
         if s.byte(i) == 27u8 { return true }
@@ -317,4 +378,33 @@ test "renderers produce stable lines" {
     assert hemogram.style.strip_ansi(tc) == tp
     assert tp.contains("- [ ] Ship #docs")
     assert tp.contains("[[plan]] (2026-12-23)")
+}
+
+test "worktree radar renders findings and keeps colored text identical when stripped" {
+    let st: hemogram.style.Style = hemogram.style.Style.plain()
+    let ws: Vec<hemogram.radar.WorktreeView> = [
+        hemogram.radar.WorktreeView { project: "apps", task: "dev-342-a", branch: "feat/a", path: "/w/a", runtime: "opencode", exists: true, active: true, stale: false, last_active: "2026-12-23 15:00", last_active_ms: 1798027200000i64, agent: "odin", dirty: 2u64, staged: 1u64, unstaged: 1u64, untracked: 0u64, conflicts: 0u64, files: ["src/app.ts", "README.md"], git_error: "" },
+        hemogram.radar.WorktreeView { project: "apps", task: "cosmic-orchid", branch: "main", path: "/w/b", runtime: "claude", exists: true, active: false, stale: true, last_active: "2026-12-01 10:00", last_active_ms: 1i64, agent: "", dirty: 0u64, staged: 0u64, unstaged: 0u64, untracked: 0u64, conflicts: 0u64, files: [], git_error: "" },
+    ]
+    let doc: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
+        generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64,
+        worktrees: ws, active: 1u64, dirty: 1u64, stale: 1u64,
+        findings: [hemogram.radar.FindingView { project: "apps", kind: "same_task".clone(), a: "dev-342-a".clone(), b: "dev-342-b".clone(), detail: "both target dev-342".clone() }],
+    }
+    provide { std.sys.Clock.Fixed } {
+        let plain: str = render_worktrees(doc, st, 1798027200000i64, 8u64)
+        assert plain.contains("Hemogram worktrees")
+        assert plain.contains("findings")
+        assert plain.contains("same_task")
+        assert plain.contains("dev-342-a")
+        assert plain.contains("branch feat/a")
+        assert plain.contains("dirty 2")
+        assert plain.contains("(1 staged, 1 unstaged)")
+        assert plain.contains("files: src/app.ts, README.md")
+        assert plain.contains("clean")
+        assert plain.contains("stale")
+        let colored: str = render_worktrees(doc, hemogram.style.Style.colored(), 1798027200000i64, 8u64)
+        assert has_escape(colored)
+        assert hemogram.style.strip_ansi(colored) == plain
+    }
 }
