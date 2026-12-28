@@ -12,13 +12,13 @@ priv fn count(n: u64, one: str, many: str) -> str {
 }
 
 priv fn runtime_tag(st: hemogram.style.Style, runtime: str) -> str {
-    if runtime == "claude" { return st.magenta(runtime) }
+    if runtime == "claude" { return st.violet(runtime) }
     if runtime == "mixed" { return st.yellow(runtime) }
-    st.cyan(runtime)
+    st.red(runtime)
 }
 
 priv fn priority_tag(st: hemogram.style.Style, tags: str) -> str {
-    if tags == "high" { return st.red(tags) }
+    if tags == "high" { return st.bold_red(tags) }
     if tags == "medium" { return st.yellow(tags) }
     if tags == "low" { return st.dim(tags) }
     tags.clone()
@@ -57,14 +57,14 @@ pub fn resume_body(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, n
     if doc.daily.date.is_empty() {
         out.push("\n${st.dim("journal")}: ${st.yellow("no daily note found")}\n")
     } else {
-        out.push("\n${st.bold_cyan("journal")} ${st.bold(doc.daily.date)}${st.dim(" · ${doc.daily.note} · ")}${st.yellow("${doc.daily.open} open")}\n")
+        out.push("\n${st.bold_red("journal")} ${st.bold(doc.daily.date)}${st.dim(" · ${doc.daily.note} · ")}${st.yellow("${doc.daily.open} open")}\n")
         for t in doc.daily.tasks {
             out.push("  ${st.dim("- [ ]")} ${hemogram.util.shorten(hemogram.util.one_line(t.text), 100)}\n")
         }
     }
 
     for p in doc.projects {
-        out.push("\n${st.bold_cyan("== ${p.project}")}")
+        out.push("\n${st.bold_violet("== ${p.project}")}")
         if !p.base.is_empty() { out.push(st.dim("  ${p.base}")) }
         out.push("\n")
 
@@ -97,7 +97,7 @@ pub fn resume_body(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, n
                 out.push("    ${st.dim(s.updated)}  ${st.bold(s.agent)}")
                 let role: str = cfg.role_of(s.agent)
                 if !role.is_empty() { out.push(st.yellow(" (${role})")) }
-                out.push("  ${st.cyan(s.model)}  ${st.magenta(s.worktree)}  ${hemogram.util.shorten(hemogram.util.one_line(s.title), 60)}")
+                out.push("  ${st.violet(s.model)}  ${st.red(s.worktree)}  ${hemogram.util.shorten(hemogram.util.one_line(s.title), 60)}")
                 if s.cost_usd > 0.0 { out.push("  ${st.green(money_usd(s.cost_usd))}") }
                 out.push("\n")
             }
@@ -107,8 +107,8 @@ pub fn resume_body(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, n
             if p.review_due > 0 { out.push(st.yellow(" · ${p.review_due} review due")) }
             out.push("\n")
             for m in p.memories {
-                out.push("    ${st.dim(m.updated)}  ${st.bold_magenta(m.kind)}  ${hemogram.util.shorten(hemogram.util.one_line(m.title), 70)}")
-                if !m.topic_key.is_empty() { out.push(st.cyan("  [${m.topic_key}]")) }
+                out.push("    ${st.dim(m.updated)}  ${st.bold_violet(m.kind)}  ${hemogram.util.shorten(hemogram.util.one_line(m.title), 70)}")
+                if !m.topic_key.is_empty() { out.push(st.red("  [${m.topic_key}]")) }
                 if m.due { out.push(st.yellow("  (due)")) }
                 out.push("\n")
             }
@@ -127,7 +127,7 @@ pub fn resume_body(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, n
         if p.notes.len() > 0 {
             out.push(st.dim("  notes (Obsidian)\n"))
             for n in p.notes {
-                out.push("    ${st.cyan(hemogram.util.shorten(n.note, 80))}")
+                out.push("    ${st.violet(hemogram.util.shorten(n.note, 80))}")
                 if n.open_tasks > 0 { out.push(st.yellow("  (${n.open_tasks} open)")) }
                 out.push("\n")
             }
@@ -161,23 +161,23 @@ pub fn render_brief(doc: hemogram.model.ResumeDoc, cfg: hemogram.config.Config, 
 
 /// Text for `hemogram usage`.
 pub fn render_usage(doc: hemogram.model.UsageDoc, st: hemogram.style.Style) -> str {
-    let out: str = st.bold("Hemogram usage")
+    let out: str = st.bold_red("Hemogram usage")
     out.push(" · ")
     if doc.days <= 0 { out.push("all time") } else { out.push("last ${doc.days} days (since ${doc.since})") }
     out.push(" · ${doc.sessions} sessions · ${doc.runs} runs · ${st.bold_green(hemogram.core.money(hemogram.core.cents(doc.total_cost_usd)))}\n")
-    out.push(st.bold_cyan("\nby project\n"))
+    out.push(st.bold_violet("\nby project\n"))
     for p in doc.projects {
         out.push("  ${st.green(money_usd(p.cost_usd))}  ${st.bold(p.project)}  ${p.sessions} sessions · ${p.runs} runs · ${p.input} in / ${p.output} out${st.dim(" · last ${p.last_active}")}\n")
     }
-    out.push(st.bold_cyan("\nby agent\n"))
+    out.push(st.bold_violet("\nby agent\n"))
     for a in doc.agents {
         out.push("  ${st.green(money_usd(a.cost_usd))}  ${st.bold(a.agent)}")
         if !a.role.is_empty() { out.push(st.yellow(" (${a.role})")) }
         out.push("  ${a.sessions} sessions · ${a.runs} runs\n")
     }
-    out.push(st.bold_cyan("\nby model\n"))
+    out.push(st.bold_violet("\nby model\n"))
     for m in doc.models {
-        out.push("  ${st.green(money_usd(m.cost_usd))}  ${st.cyan(m.model)}  ${m.runs} runs\n")
+        out.push("  ${st.green(money_usd(m.cost_usd))}  ${st.violet(m.model)}  ${m.runs} runs\n")
     }
     out
 }
@@ -185,9 +185,9 @@ pub fn render_usage(doc: hemogram.model.UsageDoc, st: hemogram.style.Style) -> s
 /// Text for `hemogram health`.
 pub fn render_health(doc: hemogram.model.HealthDoc, st: hemogram.style.Style) -> str {
     let status: str = if doc.status == "ok" { st.bold_green(doc.status) } else { st.bold_red(doc.status) }
-    let out: str = "${st.bold("Hemogram health")}: ${status}\n\n"
+    let out: str = "${st.bold_red("Hemogram health")}: ${status}\n\n"
     let oc: hemogram.model.DbHealth = doc.opencode.clone()
-    out.push(st.bold("opencode"))
+    out.push(st.bold_violet("opencode"))
     out.push("  ")
     if oc.exists && oc.error.is_empty() { out.push(st.green("ok")) } else { out.push(st.red("unavailable")) }
     out.push(st.dim("  ${oc.path}\n"))
@@ -199,7 +199,7 @@ pub fn render_health(doc: hemogram.model.HealthDoc, st: hemogram.style.Style) ->
         out.push(st.red("  ${oc.error}\n"))
     }
     let en: hemogram.model.EngramHealth = doc.engram.clone()
-    out.push(st.bold("engram"))
+    out.push(st.bold_violet("engram"))
     out.push("    ")
     if en.exists { out.push(st.green("ok")) } else { out.push(st.red("unavailable")) }
     out.push(st.dim("  ${en.path}\n"))
@@ -211,7 +211,7 @@ pub fn render_health(doc: hemogram.model.HealthDoc, st: hemogram.style.Style) ->
         out.push(st.red("  ${en.error}\n"))
     }
     let vd: hemogram.model.VaultHealth = doc.vault.clone()
-    out.push(st.bold("vault"))
+    out.push(st.bold_violet("vault"))
     out.push("     ")
     if vd.exists { out.push(st.green("ok")) } else { out.push(st.red("unavailable")) }
     out.push(st.dim("  ${vd.path}\n"))
@@ -229,13 +229,13 @@ pub fn render_health(doc: hemogram.model.HealthDoc, st: hemogram.style.Style) ->
 
 /// Text for `hemogram tasks`: markdown checkbox lines that can be pasted back into a note.
 pub fn render_tasks(doc: hemogram.model.TasksDoc, st: hemogram.style.Style) -> str {
-    let out: str = st.bold("Hemogram tasks")
-    if !doc.project.is_empty() { out.push(st.cyan(" · ${doc.project}")) }
+    let out: str = st.bold_red("Hemogram tasks")
+    if !doc.project.is_empty() { out.push(st.violet(" · ${doc.project}")) }
     out.push(" · ${st.yellow("${doc.count} open")}\n")
     for t in doc.tasks {
         out.push(st.dim("- [ ]"))
         out.push(" ${hemogram.util.one_line(t.text)}")
-        if !t.tags.is_empty() { out.push(st.cyan("  ${t.tags}")) }
+        if !t.tags.is_empty() { out.push(st.violet("  ${t.tags}")) }
         out.push(st.dim("  — [[${hemogram.vault.note_title(t.note)}]]"))
         if !t.date.is_empty() { out.push(st.dim(" (${t.date})")) }
         out.push("\n")
