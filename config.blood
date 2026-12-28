@@ -210,9 +210,9 @@ stale_days = 10
 thor = "build"
 heimdall = "review"
 
-[projects.web_app]
+[projects.apps]
 folders = ["apps/**"]
-keywords = ["DEV-", "web app"]
+keywords = ["DEV-", "Reports"]
 "#
     let cfg: Config = apply_toml(move default_config(home), text)
     assert cfg.opencode_db == "/home/u/oc.db"
@@ -222,12 +222,12 @@ keywords = ["DEV-", "web app"]
     assert cfg.role_of("Thor") == "build"
     assert cfg.role_of("unknown") == ""
     assert cfg.rules.len() == 1
-    assert cfg.rules[0].name == "web_app"
+    assert cfg.rules[0].name == "apps"
     assert cfg.rules[0].folders[0] == "apps/**"
-    assert note_matches(cfg, "web_app", "apps/meeting-notes/x.md", "x")
-    assert note_matches(cfg, "web_app", "notes/dev-342.md", "DEV-342 fix")
-    assert !note_matches(cfg, "web_app", "Busqueda/dev-remoto.md", "dev-remoto")
-    assert !note_matches(cfg, "web_app", "archive/other.md", "post")
+    assert note_matches(cfg, "apps", "apps/meeting-notes/x.md", "x")
+    assert note_matches(cfg, "apps", "notes/dev-342.md", "DEV-342 fix")
+    assert !note_matches(cfg, "apps", "Busqueda/dev-remoto.md", "dev-remoto")
+    assert !note_matches(cfg, "apps", "archive/other.md", "post")
     assert note_matches(cfg, "finance", "finance/plan.md", "plan")
     assert !note_matches(cfg, "finance", "legacy/home.md", "legacy")
 }
