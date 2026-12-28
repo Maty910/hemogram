@@ -17,6 +17,8 @@ pub struct Config {
     pub daily_folder: str,
     pub active_minutes: i64,
     pub stale_days: i64,
+    pub state_dir: str,
+    pub claim_ttl_minutes: i64,
     pub roles: Vec<(str, str)>,
     pub rules: Vec<ProjectRule>,
 }
@@ -31,6 +33,8 @@ pub fn default_config(home: str) -> Config {
         daily_folder: "Daily Notes",
         active_minutes: 120i64,
         stale_days: 14i64,
+        state_dir: "${home}/.local/state/hemogram",
+        claim_ttl_minutes: 240i64,
         roles: [],
         rules: [],
     }
@@ -108,6 +112,8 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
     if doc.get_str("daily_folder") is .Some(v) { cfg.daily_folder = v.clone() }
     if doc.get_int("active_minutes") is .Some(v) && v > 0i64 { cfg.active_minutes = v }
     if doc.get_int("stale_days") is .Some(v) && v > 0i64 { cfg.stale_days = v }
+    if doc.get_str("state_dir") is .Some(v) { cfg.state_dir = resolve_path(home, v) }
+    if doc.get_int("claim_ttl_minutes") is .Some(v) && v > 0i64 { cfg.claim_ttl_minutes = v }
 
     match doc.get_table("roles") {
         .Some(toml.Value.Table { entries }) => {
@@ -191,6 +197,7 @@ pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("HEMOGRAM_OPENCODE_DB") is .Some(v) { cfg.opencode_db = v }
     if std.sys.Env.var("HEMOGRAM_ENGRAM_DB") is .Some(v) { cfg.engram_db = v }
     if std.sys.Env.var("HEMOGRAM_VAULT") is .Some(v) { cfg.vault = v }
+    if std.sys.Env.var("HEMOGRAM_STATE_DIR") is .Some(v) { cfg.state_dir = v }
     if cfg.vault.is_empty() {
         if detect_vault(cfg.home) is .Some(v) { cfg.vault = v }
     }
@@ -205,6 +212,8 @@ vault = "$HOME/vault"
 
 active_minutes = 90
 stale_days = 10
+state_dir = "~/state"
+claim_ttl_minutes = 45
 
 [roles]
 thor = "build"
@@ -219,6 +228,8 @@ keywords = ["DEV-", "Reports"]
     assert cfg.vault == "/home/u/vault"
     assert cfg.active_minutes == 90
     assert cfg.stale_days == 10
+    assert cfg.state_dir == "/home/u/state"
+    assert cfg.claim_ttl_minutes == 45
     assert cfg.role_of("Thor") == "build"
     assert cfg.role_of("unknown") == ""
     assert cfg.rules.len() == 1

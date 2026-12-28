@@ -18,8 +18,9 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 
 ## Invariants
 
-- **Read-only.** Never write to `opencode.db`, `engram.db`, the vault or any git repository
-  (radar uses `pkg/git` readers only). Only `bsqlite.Database.open`.
+- **Read-only sources.** Never write to `opencode.db`, `engram.db`, the vault or any git repository
+  (radar uses `pkg/git` readers only). Only `bsqlite.Database.open`. The single allowed write is
+  Hemogram's own claims file (`<state_dir>/claims.json`) through `claims.save` (atomic).
 - **Never select credential tables** (`account`, `credential`, `env_secret`) or engine internals.
 - **Missing source is data, not a crash.** Adapters return `ok: false` + `error`, and other sources
   keep rendering.
@@ -35,7 +36,10 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 `resolve` (`--color`, TTY, `NO_COLOR`, `TERM=dumb`); JSON, JSONL, MCP and `brief` are always
 plain. `radar.blood` is the read-only worktree radar (`hemogram worktrees`): it merges OpenCode
 and Engram worktree candidates and reads branch + dirty status with Blood's pure `pkg/git`
-library (no git binary, no index writes). `main.blood` parses flags and dispatches.
+library (no git binary, no index writes). `claims.blood` stores short-lived leases in
+`<state_dir>/claims.json` (issue-key matching, conflict/force, atomic save); `radar.blood` shows
+claims and `mcp.blood` exposes `hemogram_claims`, `hemogram_claim` and `hemogram_release`.
+`main.blood` parses flags and dispatches.
 
 ## Known limits
 

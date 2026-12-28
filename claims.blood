@@ -1,0 +1,320 @@
+/// Worktree claims: short-lived leases stored in Hemogram's own state file
+/// (`<state_dir>/claims.json`, default `~/.local/state/hemogram/claims.json`). A claim reserves a
+/// task — or an issue key shared by several worktree slugs — for one agent until it expires.
+/// This is the only file Hemogram ever writes; sources stay read-only.
+namespace hemogram.claims
+
+pub const FILE_NAME: str = "claims.json"
+
+@derive(std.Json)
+pub struct Claim {
+    pub project: str,
+    pub task: str,
+    pub agent: str,
+    pub note: str,
+    pub created_ms: i64,
+    pub expires_ms: i64,
+}
+
+@derive(std.Json)
+pub struct ClaimsFile {
+    pub version: u64,
+    pub claims: Vec<Claim>,
+}
+
+@derive(std.Json)
+pub struct ClaimView {
+    pub project: str,
+    pub task: str,
+    pub issue_key: str,
+    pub agent: str,
+    pub note: str,
+    pub created: str,
+    pub expires: str,
+    pub created_ms: i64,
+    pub expires_ms: i64,
+    pub remaining_minutes: i64,
+}
+
+@derive(std.Json)
+pub struct ClaimsDoc {
+    pub generated_at: str,
+    pub claims: Vec<ClaimView>,
+}
+
+@derive(std.Json)
+pub struct ClaimResult {
+    pub ok: bool,
+    pub conflict: bool,
+    pub replaced: u64,
+    pub claim: Option<Claim>,
+    pub holder: Option<Claim>,
+    pub detail: str,
+    /// The full active claim list after the operation (pruned on conflict), ready to save.
+    pub claims: Vec<Claim>,
+}
+
+/// Path of the claims file for a configuration.
+pub fn file_path(cfg: hemogram.config.Config) -> str {
+    "${cfg.state_dir}/${FILE_NAME}"
+}
+
+/// Loads claims from `path`. A missing, empty or malformed file is an empty list.
+pub fn load(path: str) -> Vec<Claim> needs { std.sys.Fs } {
+    let text: Option<str> = (try std.sys.Fs.read_text(path)).ok()
+    if text is .Some(raw) {
+        let parsed: Option<ClaimsFile> = (try std.json.decode<ClaimsFile>(raw)).ok()
+        if parsed is .Some(file) { return file.claims }
+    }
+    []
+}
+
+/// Atomically writes the claims file, creating its directory when needed. Returns false on any
+/// I/O failure instead of crashing the caller.
+pub fn save(path: str, claims: Vec<Claim>) -> bool needs { std.sys.Fs } {
+    let parent: Option<u64> = (try std.text.rfind(path, "/")).ok()
+    if parent is .Some(at) {
+        let dir: str = path[0..at].clone()
+        if !dir.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    let payload: str = std.json.encode<ClaimsFile>(ClaimsFile { version: 1u64, claims: claims.clone() })
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(payload))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Drops expired claims and orders the rest by project and task.
+pub fn active(claims: Vec<Claim>, now_ms: i64) -> Vec<Claim> {
+    let out: Vec<Claim> = []
+    for c in claims {
+        if c.expires_ms > now_ms { out.push(c.clone()) }
+    }
+    out.sort_by { (a: Claim, b: Claim) -> Ordering => if a.project == b.project { a.task.cmp(b.task) } else { a.project.cmp(b.project) } }
+    out
+}
+
+priv fn targets(claim: Claim, project: str, task: str) -> bool {
+    if claim.project != project { return false }
+    if claim.task == task { return true }
+    hemogram.radar.issue_key(claim.task) == hemogram.radar.issue_key(task)
+}
+
+/// The active claim covering `(project, task)`, preferring an exact task match over an issue-key one.
+pub fn find_active(claims: Vec<Claim>, project: str, task: str, now_ms: i64) -> Option<Claim> {
+    let proj: str = hemogram.util.lower(project)
+    for c in claims {
+        if c.expires_ms > now_ms && c.project == proj && c.task == task { return .Some(c.clone()) }
+    }
+    for c in claims {
+        if c.expires_ms > now_ms && targets(c, proj, task) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// The active claim that blocks `agent` from claiming `(project, task)`: same project, same task
+/// or issue key, held by a different agent. Renewing your own claim is not a conflict.
+pub fn conflict_with(claims: Vec<Claim>, project: str, task: str, agent: str, now_ms: i64) -> Option<Claim> {
+    let proj: str = hemogram.util.lower(project)
+    let ag: str = hemogram.util.lower(agent)
+    for c in claims {
+        if c.expires_ms <= now_ms { continue }
+        if !targets(c, proj, task) { continue }
+        if hemogram.util.lower(c.agent) != ag { return .Some(c.clone()) }
+    }
+    .None
+}
+
+priv fn remaining_text(now_ms: i64, expires_ms: i64) -> str {
+    if expires_ms <= now_ms { return "expired".clone() }
+    let minutes: i64 = (expires_ms - now_ms + 59_999i64) / 60_000i64
+    if minutes < 60i64 { return "${minutes}m" }
+    let hours: i64 = minutes / 60i64
+    let rest: i64 = minutes % 60i64
+    if rest == 0i64 { return "${hours}h" }
+    "${hours}h ${rest}m"
+}
+
+/// Adds or renews a claim. Expired claims are pruned; a live claim on the same task or issue key
+/// held by another agent blocks the add unless `force` is true (then the other claim is replaced).
+pub fn add(
+    existing: Vec<Claim>,
+    project: str,
+    task: str,
+    agent: str,
+    note: str,
+    now_ms: i64,
+    ttl_ms: i64,
+    force: bool,
+) -> ClaimResult {
+    let proj: str = hemogram.util.lower(project)
+    let ag: str = if agent.is_empty() { "unknown".clone() } else { hemogram.util.lower(agent) }
+    let claims: Vec<Claim> = active(existing, now_ms)
+    let conflict: Option<Claim> = conflict_with(claims, proj, task, ag, now_ms)
+    if conflict is .Some(holder) {
+        if !force {
+            let h: Claim = holder
+            return ClaimResult {
+                ok: false,
+                conflict: true,
+                replaced: 0u64,
+                claim: .None,
+                holder: .Some(h.clone()),
+                detail: "${proj}/${task} is already claimed by @${h.agent} (${remaining_text(now_ms, h.expires_ms)} left); use --force to take it over",
+                claims,
+            }
+        }
+    }
+    let kept: Vec<Claim> = []
+    let replaced: u64 = 0
+    for c in claims {
+        if targets(c, proj, task) {
+            replaced += 1
+            continue
+        }
+        kept.push(c.clone())
+    }
+    let fresh: Claim = Claim {
+        project: proj,
+        task: task.clone(),
+        agent: ag.clone(),
+        note: note.clone(),
+        created_ms: now_ms,
+        expires_ms: now_ms + ttl_ms,
+    }
+    kept.push(fresh.clone())
+    ClaimResult {
+        ok: true,
+        conflict: false,
+        replaced,
+        claim: .Some(fresh),
+        holder: .None,
+        detail: "claimed".clone(),
+        claims: kept,
+    }
+}
+
+/// Removes active claims for `(project, task)` (exact task or shared issue key). An empty `agent`
+/// releases whatever agent holds it; otherwise only that agent's claim is removed.
+pub fn remove(existing: Vec<Claim>, project: str, task: str, agent: str, now_ms: i64) -> (Vec<Claim>, u64) {
+    let proj: str = hemogram.util.lower(project)
+    let ag: str = hemogram.util.lower(agent)
+    let kept: Vec<Claim> = []
+    let removed: u64 = 0
+    for c in active(existing, now_ms) {
+        if targets(c, proj, task) && (ag.is_empty() || hemogram.util.lower(c.agent) == ag) {
+            removed += 1
+            continue
+        }
+        kept.push(c.clone())
+    }
+    (kept, removed)
+}
+
+/// Formats one claim for display and JSON.
+pub fn view(c: Claim, now_ms: i64) -> ClaimView needs { std.sys.Clock } {
+    let remaining: i64 = if c.expires_ms > now_ms { (c.expires_ms - now_ms) / 60_000i64 } else { 0i64 }
+    ClaimView {
+        project: c.project.clone(),
+        task: c.task.clone(),
+        issue_key: hemogram.radar.issue_key(c.task),
+        agent: c.agent.clone(),
+        note: c.note.clone(),
+        created: hemogram.util.local_stamp(c.created_ms),
+        expires: hemogram.util.local_stamp(c.expires_ms),
+        created_ms: c.created_ms,
+        expires_ms: c.expires_ms,
+        remaining_minutes: remaining,
+    }
+}
+
+/// Active claims as display views, optionally filtered by project substring (`filter` empty = all).
+pub fn views(claims: Vec<Claim>, now_ms: i64, filter: str) -> Vec<ClaimView> needs { std.sys.Clock } {
+    let f: str = hemogram.util.lower(filter)
+    let out: Vec<ClaimView> = []
+    for c in active(claims, now_ms) {
+        if !f.is_empty() && !c.project.contains(f) { continue }
+        out.push(view(c, now_ms))
+    }
+    out
+}
+
+priv fn sample(project: str, task: str, agent: str, now_ms: i64) -> Claim {
+    Claim { project: project.clone(), task: task.clone(), agent: agent.clone(), note: "".clone(), created_ms: now_ms, expires_ms: now_ms + 3_600_000i64 }
+}
+
+test "claims match exact tasks and shared issue keys" {
+    let now: i64 = 1_000_000i64
+    let cs: Vec<Claim> = [sample("apps", "dev-342-fix-pagination", "odin", now)]
+    assert find_active(cs, "apps", "dev-342-fix-pagination", now).is_some()
+    assert find_active(cs, "apps", "dev-342-copy", now).is_some()
+    assert find_active(cs, "apps", "dev-343", now).is_none()
+    assert find_active(cs, "finance", "dev-342-fix-pagination", now).is_none()
+    assert find_active(cs, "apps", "dev-342-copy", now + 3_600_001i64).is_none()
+    assert find_active(cs, "APPS", "dev-342-copy", now).is_some()
+}
+
+test "add refuses a live claim held by another agent unless forced" {
+    let now: i64 = 1_000_000i64
+    let cs: Vec<Claim> = [sample("apps", "dev-342-fix", "odin", now)]
+    let denied: ClaimResult = add(cs.clone(), "apps", "dev-342-other", "thor", "", now, 3_600_000i64, false)
+    assert !denied.ok
+    assert denied.conflict
+    assert denied.replaced == 0
+    assert denied.claim.is_none()
+    assert (denied.holder ?? sample("x", "x", "x", 0i64)).agent == "odin"
+    assert denied.detail.contains("already claimed by @odin")
+    assert denied.claims.len() == 1
+    let forced: ClaimResult = add(cs, "apps", "dev-342-other", "thor", "taking over", now + 1000i64, 3_600_000i64, true)
+    assert forced.ok
+    assert forced.replaced == 1
+    assert forced.claims.len() == 1
+    assert forced.claims[0].agent == "thor"
+    assert forced.claims[0].task == "dev-342-other"
+}
+
+test "same agent renews without conflict and release removes matching claims" {
+    let now: i64 = 1_000_000i64
+    let cs: Vec<Claim> = [sample("apps", "dev-342-fix", "odin", now)]
+    let renewed: ClaimResult = add(cs, "apps", "dev-342-fix", "Odin", "again", now + 1000i64, 7_200_000i64, false)
+    assert renewed.ok
+    assert renewed.replaced == 1
+    assert renewed.claims.len() == 1
+    assert renewed.claims[0].note == "again"
+    assert renewed.claims[0].expires_ms == now + 1000i64 + 7_200_000i64
+}
+
+test "release removes only the matching agent or any agent when empty" {
+    let now: i64 = 1_000_000i64
+    let cs: Vec<Claim> = [sample("apps", "dev-342-fix", "odin", now), sample("apps", "dev-350-copy", "thor", now)]
+    let (kept1, n1) = remove(cs.clone(), "apps", "dev-342-anything", "thor", now)
+    assert n1 == 0
+    assert kept1.len() == 2
+    let (kept2, n2) = remove(cs.clone(), "apps", "dev-342-anything", "odin", now)
+    assert n2 == 1
+    assert kept2.len() == 1
+    let (kept3, n3) = remove(cs.clone(), "apps", "dev-350-copy", "", now)
+    assert n3 == 1
+    assert kept3.len() == 1
+}
+
+test "save and load round trip in a temporary directory" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-claims")?
+        let path: str = "${tmp.path()}/nested/claims.json"
+        let cs: Vec<Claim> = [Claim { project: "apps".clone(), task: "dev-342".clone(), agent: "odin".clone(), note: "n".clone(), created_ms: 1i64, expires_ms: 2i64 }]
+        assert save(path, cs.clone())
+        let back: Vec<Claim> = load(path)
+        assert back.len() == 1
+        assert back[0].task == "dev-342"
+        assert back[0].agent == "odin"
+        assert load("${path}.missing").len() == 0
+        let closed: bool = try {
+            tmp.close()?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}

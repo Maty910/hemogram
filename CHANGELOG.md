@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — 2026-12-27
+
+- **Worktree claims**: short-lived leases in Hemogram's own state file (`~/.local/state/hemogram/claims.json`, configurable with `state_dir` / `HEMOGRAM_STATE_DIR`). A claim reserves a `(project, task)` pair — or a shared issue key such as `dev-342` — for one agent until it expires.
+  - CLI: `hemogram claim <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force]`, `hemogram release <task> --project P [--agent A]`, `hemogram claims [--project P] [--json]`.
+  - Rules: lease length `claim_ttl_minutes` (default 240), expired claims are ignored and pruned on write, the same agent renews its claim, a live claim held by another agent refuses with exit code 1 unless `--force` replaces it, and `release` without `--agent` releases any holder.
+  - Radar integration: `hemogram worktrees` lists active claims and marks matching worktrees `claimed @agent until …`.
+  - MCP: `hemogram_claims`, `hemogram_claim`, `hemogram_release` (eight tools total). These two write tools touch only the claims file; OpenCode, Engram, the vault and git stay read-only.
+- New `claims.blood` module, `state_dir` and `claim_ttl_minutes` settings, README "Claims" section. 34 unit tests.
+
 ## 0.2.0 — 2026-12-27
 
 - **Worktree radar**: `hemogram worktrees [--project P] [--json | --jsonl]` and the MCP tool `hemogram_worktrees`. Merges worktrees seen in OpenCode and Engram sessions and reads branch, staged/unstaged/untracked paths and conflicts with Blood's pure `pkg/git` library (no git binary, no index writes). Flags `overlap` (shared dirty paths), `same_task` (same issue key), `stale` dirty worktrees (older than `stale_days`, default 14) and `active` ones (within `active_minutes`, default 120).
