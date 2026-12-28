@@ -1,9 +1,10 @@
-/// Hemogram entry point: a read-only lens over OpenCode, Engram and an Obsidian vault.
+/// Hemogram entry point: a read-only lens over OpenCode, Engram and an Obsidian vault, plus
+/// short-lived worktree claims stored in Hemogram's own state directory.
 namespace hemogram
 
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
-const HELP: str = r#"hemogram 0.2.0 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.3.0 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
@@ -15,8 +16,15 @@ usage:
   hemogram tasks [--project P] [--since N] [--json | --jsonl]
       Open checkboxes from the Obsidian vault (N = notes from the last N days).
   hemogram worktrees [--project P] [--json | --jsonl]
-      Worktree radar: branch and dirty status per worktree (pure Blood git reader) and
-      collision findings (shared dirty paths, duplicate task keys, stale dirty worktrees).
+      Worktree radar: branch and dirty status per worktree (pure Blood git reader),
+      collision findings (shared dirty paths, duplicate task keys, stale dirty worktrees)
+      and active claims.
+  hemogram claims [--project P] [--json]
+      Active worktree claims (leases) from Hemogram's own state file.
+  hemogram claim <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force] [--json]
+      Reserve a task or issue key for an agent until the lease expires.
+  hemogram release <task> --project P [--agent A] [--json]
+      Release matching active claims (all agents when --agent is omitted).
   hemogram health [--json]
       Source status, database sizes and warnings.
   hemogram mcp
@@ -32,9 +40,10 @@ output:
   brief is always plain Markdown so it can be pasted into an agent session.
 
 environment:
-  HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG
+  HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG, HEMOGRAM_STATE_DIR
 
-Every source is opened read-only: Hemogram never writes to OpenCode, Engram or the vault.
+Every source is opened read-only: Hemogram never writes to OpenCode, Engram, the vault or git.
+The only file it writes is its own claims state (~/.local/state/hemogram/claims.json).
 "#
 
 const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; uncomment a line to set it.
@@ -44,6 +53,8 @@ const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; 
 # daily_folder = "Daily Notes"
 # active_minutes = 120                # worktree radar: sessions within this window count as active
 # stale_days = 14                     # worktree radar: dirty worktrees idle longer are stale
+# state_dir = "~/.local/state/hemogram"  # claims.json lives here
+# claim_ttl_minutes = 240             # default lease length for hemogram claim
 
 # Map OpenCode agent names to the roles shown next to them in resume and usage.
 # [roles]
@@ -64,10 +75,15 @@ struct Opts {
     json: bool,
     jsonl: bool,
     color: str,
+    task: str,
+    agent: str,
+    note: str,
+    ttl_minutes: i64,
+    force: bool,
 }
 
 fn Opts.default() -> Opts {
-    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
 }
 
 priv fn valid_color(mode: str) -> bool {
@@ -163,6 +179,57 @@ fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
             i += 1
             continue
         }
+        if w == "--agent" {
+            if i + 1 >= words.len() { return .Err("--agent needs a value".clone()) }
+            o.agent = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--agent=") {
+            o.agent = w[8..].clone()
+            i += 1
+            continue
+        }
+        if w == "--note" {
+            if i + 1 >= words.len() { return .Err("--note needs a value".clone()) }
+            o.note = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--note=") {
+            o.note = w[7..].clone()
+            i += 1
+            continue
+        }
+        if w == "--ttl-minutes" {
+            if i + 1 >= words.len() { return .Err("--ttl-minutes needs a value".clone()) }
+            let parsed: Option<i64> = parse_int(words[i + 1])
+            if parsed is .None || (parsed ?? 0i64) < 1i64 { return .Err("--ttl-minutes expects a positive integer".clone()) }
+            o.ttl_minutes = parsed ?? 240i64
+            i += 2
+            continue
+        }
+        if w.starts_with("--ttl-minutes=") {
+            let parsed: Option<i64> = parse_int(w[14..].clone())
+            if parsed is .None || (parsed ?? 0i64) < 1i64 { return .Err("--ttl-minutes expects a positive integer".clone()) }
+            o.ttl_minutes = parsed ?? 240i64
+            i += 1
+            continue
+        }
+        if w == "--force" {
+            o.force = true
+            i += 1
+            continue
+        }
+        if !w.starts_with("-") {
+            let c0: str = words[0].clone()
+            if (c0 == "claim" || c0 == "release") && o.task.is_empty() {
+                o.task = w.clone()
+                i += 1
+                continue
+            }
+            return .Err("unexpected argument: ${w}")
+        }
         if w == "-h" || w == "--help" {
             o.json = false
             o.jsonl = false
@@ -208,6 +275,21 @@ test "parse_opts reads values and rejects unknown flags" {
     assert of.color == "never"
     let g: Result<Opts, str> = parse_opts(["resume", "--color=rainbow"], move Opts.default())
     assert g.is_err()
+    let h: Result<Opts, str> = parse_opts(["claim", "dev-342-fix", "--project", "apps", "--agent=thor", "--note", "porting", "--ttl-minutes", "90", "--force"], move Opts.default())
+    let oh: Opts = match h { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert oh.task == "dev-342-fix"
+    assert oh.project == "apps"
+    assert oh.agent == "thor"
+    assert oh.note == "porting"
+    assert oh.ttl_minutes == 90
+    assert oh.force
+    let r: Result<Opts, str> = parse_opts(["release", "dev-342-other", "--project", "apps"], move Opts.default())
+    let or: Opts = match r { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert or.task == "dev-342-other"
+    let t: Result<Opts, str> = parse_opts(["resume", "stray"], move Opts.default())
+    assert t.is_err()
+    let u: Result<Opts, str> = parse_opts(["claim", "x", "y", "--project", "apps"], move Opts.default())
+    assert u.is_err()
 }
 
 pub fn main() -> u8 {
@@ -234,9 +316,9 @@ pub fn main() -> u8 {
         }
 
         let defaults: Opts = if cmd == "usage" {
-            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
         } else if cmd == "worktrees" {
-            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
+            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false }
         } else {
             Opts.default()
         }
@@ -343,7 +425,8 @@ pub fn main() -> u8 {
                 return 1u8
             }
             let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
-            let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx)
+            let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+            let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims)
             if o.jsonl {
                 for w in doc.worktrees {
                     write_json(std.json.encode<hemogram.radar.WorktreeView>(w))
@@ -356,6 +439,93 @@ pub fn main() -> u8 {
             }
             let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
             write_out(hemogram.render.render_worktrees(doc, style, ctx.now_ms, o.limit))
+            return 0u8
+        }
+
+        if cmd == "claims" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
+            let all: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+            let doc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc {
+                generated_at: ctx.generated_at.clone(),
+                claims: hemogram.claims.views(all, ctx.now_ms, o.project.clone()),
+            }
+            if o.json || o.jsonl {
+                write_json(std.json.encode<hemogram.claims.ClaimsDoc>(doc))
+                return 0u8
+            }
+            let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
+            write_out(hemogram.render.render_claims(doc, style))
+            return 0u8
+        }
+
+        if cmd == "claim" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
+            if o.task.is_empty() {
+                write_err("hemogram: claim needs a task, e.g. hemogram claim dev-342-fix --project apps --agent thor")
+                return 2u8
+            }
+            if o.project.is_empty() {
+                write_err("hemogram: claim needs --project P")
+                return 2u8
+            }
+            let path: str = hemogram.claims.file_path(cfg)
+            let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
+            let ttl: i64 = if o.ttl_minutes > 0i64 { o.ttl_minutes } else { cfg.claim_ttl_minutes }
+            let res: hemogram.claims.ClaimResult = hemogram.claims.add(existing, o.project.clone(), o.task.clone(), o.agent.clone(), o.note.clone(), ctx.now_ms, ttl * 60_000i64, o.force)
+            if !res.ok {
+                if o.json { write_json(std.json.encode<hemogram.claims.ClaimResult>(res.clone())) }
+                write_err("hemogram: ${res.detail}")
+                return 1u8
+            }
+            if !hemogram.claims.save(path, res.claims.clone()) {
+                write_err("hemogram: cannot write ${path}")
+                return 1u8
+            }
+            if o.json || o.jsonl {
+                write_json(std.json.encode<hemogram.claims.ClaimResult>(res))
+                return 0u8
+            }
+            let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
+            let fresh: hemogram.claims.Claim = res.claim ?? hemogram.claims.Claim { project: o.project.clone(), task: o.task.clone(), agent: o.agent.clone(), note: o.note.clone(), created_ms: ctx.now_ms, expires_ms: ctx.now_ms }
+            let until: str = hemogram.util.local_stamp(fresh.expires_ms)
+            let line: str = "${style.green("claimed")} ${style.bold(fresh.project)}/${style.bold_violet(fresh.task)} for ${style.bold_violet("@${fresh.agent}")} until ${until}"
+            write_out(line)
+            if res.replaced > 0u64 { write_out(" ${style.dim("(replaced ${res.replaced})")}") }
+            write_out("\n")
+            return 0u8
+        }
+
+        if cmd == "release" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", o.limit)
+            if o.task.is_empty() {
+                write_err("hemogram: release needs a task, e.g. hemogram release dev-342-fix --project apps --agent thor")
+                return 2u8
+            }
+            if o.project.is_empty() {
+                write_err("hemogram: release needs --project P")
+                return 2u8
+            }
+            let path: str = hemogram.claims.file_path(cfg)
+            let existing: Vec<hemogram.claims.Claim> = hemogram.claims.load(path)
+            let (kept, removed) = hemogram.claims.remove(existing, o.project.clone(), o.task.clone(), o.agent.clone(), ctx.now_ms)
+            if removed == 0u64 {
+                write_err("hemogram: no matching claim for ${o.project}/${o.task}")
+                return 1u8
+            }
+            if !hemogram.claims.save(path, kept.clone()) {
+                write_err("hemogram: cannot write ${path}")
+                return 1u8
+            }
+            if o.json || o.jsonl {
+                let doc: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc { generated_at: ctx.generated_at.clone(), claims: hemogram.claims.views(kept, ctx.now_ms, "") }
+                write_json(std.json.encode<hemogram.claims.ClaimsDoc>(doc))
+                return 0u8
+            }
+            let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
+            write_out("${style.green("released")} ${style.bold("${removed}")} claim(s) for ${style.bold(o.project)}/${style.bold_violet(o.task)}\n")
             return 0u8
         }
 
