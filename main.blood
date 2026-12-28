@@ -1,9 +1,9 @@
 /// Hemogram entry point: a read-only lens over OpenCode, Engram and an Obsidian vault.
 namespace hemogram
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
-const HELP: str = r#"hemogram 0.1.0 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.2.0 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
@@ -39,6 +39,8 @@ const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; 
 # engram_db = "~/.engram/engram.db"
 # vault = "~/Documents/MyVault"      # auto-detected under ~/Documents when omitted
 # daily_folder = "Daily Notes"
+# active_minutes = 120                # worktree radar: sessions within this window count as active
+# stale_days = 14                     # worktree radar: dirty worktrees idle longer are stale
 
 # Map OpenCode agent names to the roles shown next to them in resume and usage.
 # [roles]
