@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
   <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.20-a78bfa?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.0-8b5cf6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.0-8b5cf6?style=flat-square">
 </p>
 
 <h1 align="center">Hemogram</h1>
@@ -25,7 +25,7 @@ Your work is already recorded in three places, but nothing connects them:
 
 Hemogram joins the three **by project and by worktree**, and adds a fourth lens over your disk: a **worktree radar** that reads each worktree's branch and dirty files with Blood's pure git library, plus **short-lived claims** so two parallel tasks do not silently step on each other.
 
-It is one native binary with no runtime, no daemon and no network. It opens every source **read-only** — it never writes to `opencode.db`, `engram.db`, your vault, or any git index. The only file it writes is its own claims state (`~/.local/state/hemogram/claims.json`).
+It is one native binary with no runtime, no daemon and no network. It opens every source **read-only** — it never writes to `opencode.db`, `engram.db`, your vault, or any git index. The only file it writes is its own claims state (`~/.local/state/hemogram/claims.json`). Use it from the shell, from your agent over MCP, or interactively with the built-in terminal UI (`hemogram tui`).
 
 ```console
 $ hemogram resume --project apps --limit 2
@@ -61,6 +61,7 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
 - [CLI](#cli)
 - [Worktree radar](#worktree-radar)
 - [Claims](#claims)
+- [Terminal UI](#terminal-ui)
 - [MCP server](#mcp-server)
 - [Configuration](#configuration)
 - [Terminal colors](#terminal-colors)
@@ -96,7 +97,7 @@ hemogram init
 ## How it works
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="Architecture: read-only adapters over OpenCode, Engram, Obsidian and git worktrees feed core.blood, which powers the CLI, brief, MCP server and the planned TUI" width="100%">
+  <img src="assets/architecture.svg" alt="Architecture: read-only adapters over OpenCode, Engram, Obsidian and git worktrees feed core.blood, which powers the CLI, brief, MCP server and the TUI" width="100%">
 </p>
 
 | Source | Default path | What Hemogram reads | What it never touches |
@@ -125,6 +126,7 @@ hemogram worktrees [--project P] [--json | --jsonl]               # radar: branc
 hemogram claims    [--project P] [--json]                         # active claims (leases) from Hemogram's state file
 hemogram claim     <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force]
 hemogram release   <task> --project P [--agent A]                 # release matching active claims
+hemogram tui                                                      # interactive terminal UI (project detail + radar)
 hemogram health    [--json]                                       # source status, database sizes, free pages, warnings
 hemogram mcp                                                      # MCP server over stdio (JSON-RPC 2.0, one message per line)
 hemogram init                                                     # write a config template
@@ -232,6 +234,41 @@ released 1 claim(s) for apps/dev-342-anything
 | **Write scope** | Only `claims.json`, written atomically. OpenCode, Engram, the vault and git stay read-only. |
 
 Typical agent loop: `hemogram_worktrees` → `hemogram_claim` → work in the worktree → `hemogram_release` (or let the lease expire).
+
+---
+
+## Terminal UI
+
+`hemogram tui` is a full-screen, keyboard-driven view over the same data, built with Blood's own [`pkg/tui`](https://github.com/anomalyco/blood/tree/dev/pkg/tui) (retained-frame, whole-cell layout; no browser, no GPU, no extra runtime). It needs an interactive terminal; when stdin or stdout is not a TTY it prints a hint and exits with code 2.
+
+```text
+ HEMOGRAM  projects  radar                                    2026-12-28 00:27
+ PROJECTS                     == apps   /home/dev/workspace/apps
+  apps  · 3 wt · 2 todos      WORKTREES
+    ledger  · 1 wt · 1 due      dev-342-fix  ·  opencode  ·  4 sess  ·  1 mem  ·  odin (plan)  ·  claimed @odin  ·  Pagination…
+                                dev-357-copy  ·  claude  ·  3 mem  ·  last 1d
+                              RECENT SESSIONS
+                                2026-12-23 15:00  ·  odin (plan)  ·  gpt-5.5  ·  dev-342-fix  ·  Pagination audit  ·  $1.20
+                              MEMORY (Engram) · 1 review due
+                                2026-12-23 10:00  ·  decision  ·  Keep cursor pagination  [api/pagination]  (due)
+ j/k move · PgUp/PgDn scroll · home/end · tab view · r refresh · q quit        loaded
+```
+
+| Area | What it shows |
+| --- | --- |
+| **projects** view | Project sidebar (worktrees, open todos, due reviews) and a detail pane: worktrees with claim badges, recent sessions, Engram memories, OpenCode todos, notes and vault tasks. |
+| **radar** view | Active claims, collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state and changed files. |
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓`, `k` / `↑` | Move the project selection (projects view). |
+| `PgDn` / `d`, `PgUp` / `u` | Scroll the detail pane or radar view. |
+| `Home` / `g`, `End` | Jump to the top / bottom. |
+| `Tab` (or `1` / `2`) | Switch between **projects** and **radar**. |
+| `r` | Reload every source and rebuild the radar (claims included). |
+| `q`, `Esc`, `Ctrl-C` | Quit. |
+
+The UI is covered by headless `tui.TestApp` tests (drawing, view switching, selection, scrolling and refresh keys) that never need a real terminal.
 
 ---
 
@@ -376,6 +413,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`. |
 | `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings, claim badges. |
 | `claims.blood` | Worktree claims: leases in `<state_dir>/claims.json`, issue-key matching, conflict/force rules, atomic save. |
+| `tui_screen.blood` | `hemogram tui`: `pkg/tui` view with project sidebar + detail and a scrollable radar view; headless-tested state and key handling. |
 | `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules, agent roles, radar windows. |
 | `core.blood` | Aggregation into views: resume, usage, health, tasks. Sorting and totals use integer cents. |
 | `model.blood` | `@derive(std.Json)` views shared by `--json` and tests. |
@@ -385,7 +423,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `main.blood` | CLI parsing and dispatch. |
 | `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, **34 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, renderers (plain and colored) and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **38 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, renderers (plain and colored), TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
@@ -397,7 +435,7 @@ blood lint          # style and dead code (dependency advisories may appear)
 
 ## Status and roadmap
 
-`0.3.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.4.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
 - [x] Read-only adapters: OpenCode, Engram, Obsidian
 - [x] CLI: `resume`, `brief`, `usage`, `tasks`, `health`, `init`
@@ -406,7 +444,7 @@ blood lint          # style and dead code (dependency advisories may appear)
 - [x] Terminal colors (red / violet palette, `--color`, `NO_COLOR`)
 - [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees)
 - [x] Explicit claims / leases (`hemogram claim` / `release` / `claims`) checked by agents before opening a worktree
-- [ ] Terminal UI with Blood's `pkg/tui`
+- [x] Terminal UI with Blood's `pkg/tui` (`hemogram tui`: projects + radar, live refresh)
 - [ ] Session-start brief hook and optional vault index for very large vaults
 
 See [CHANGELOG.md](CHANGELOG.md) for the release history.
