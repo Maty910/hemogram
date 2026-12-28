@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
   <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.20-a78bfa?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
-  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-8b5cf6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.0-8b5cf6?style=flat-square">
 </p>
 
 <h1 align="center">Hemogram</h1>
@@ -23,9 +23,9 @@ Your work is already recorded in three places, but nothing connects them:
 - **Engram** knows what survived: decisions, discoveries, patterns, review dates.
 - **Obsidian** knows what you wrote: daily notes, journal checkboxes, meeting notes.
 
-Hemogram joins the three **by project and by worktree**, and adds a fourth lens over your disk: a **worktree radar** that reads each worktree's branch and dirty files with Blood's pure git library, so two parallel tasks do not silently step on each other.
+Hemogram joins the three **by project and by worktree**, and adds a fourth lens over your disk: a **worktree radar** that reads each worktree's branch and dirty files with Blood's pure git library, plus **short-lived claims** so two parallel tasks do not silently step on each other.
 
-It is one native binary with no runtime, no daemon and no network. It opens every source **read-only** — it never writes to `opencode.db`, `engram.db`, your vault, or any git index.
+It is one native binary with no runtime, no daemon and no network. It opens every source **read-only** — it never writes to `opencode.db`, `engram.db`, your vault, or any git index. The only file it writes is its own claims state (`~/.local/state/hemogram/claims.json`).
 
 ```console
 $ hemogram resume --project apps --limit 2
@@ -60,6 +60,7 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
 - [How it works](#how-it-works)
 - [CLI](#cli)
 - [Worktree radar](#worktree-radar)
+- [Claims](#claims)
 - [MCP server](#mcp-server)
 - [Configuration](#configuration)
 - [Terminal colors](#terminal-colors)
@@ -120,7 +121,10 @@ hemogram resume    [--project P] [--limit N] [--json | --jsonl]   # journal + wo
 hemogram brief     [--project P] [--limit N] [--json]             # the same as Markdown to paste into an agent session
 hemogram usage     [--days N] [--json | --jsonl]                  # cost, tokens and runs per project, agent role and model
 hemogram tasks     [--project P] [--since N] [--json | --jsonl]   # open checkboxes from the vault
-hemogram worktrees [--project P] [--json | --jsonl]               # radar: branch, dirty files, collisions, stale worktrees
+hemogram worktrees [--project P] [--json | --jsonl]               # radar: branch, dirty files, collisions, claims, stale
+hemogram claims    [--project P] [--json]                         # active claims (leases) from Hemogram's state file
+hemogram claim     <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force]
+hemogram release   <task> --project P [--agent A]                 # release matching active claims
 hemogram health    [--json]                                       # source status, database sizes, free pages, warnings
 hemogram mcp                                                      # MCP server over stdio (JSON-RPC 2.0, one message per line)
 hemogram init                                                     # write a config template
@@ -133,7 +137,8 @@ hemogram init                                                     # write a conf
 | `--days N` | `usage` window in days (default 30; `0` = all time). |
 | `--since N` | `tasks` only from notes dated within the last `N` days; undated tasks are left out in that mode. |
 | `--json` / `--jsonl` | Whole document, or one JSON object per line. Never colored. |
-| `--color auto\|always\|never`, `--no-color` | ANSI color for `resume`, `usage`, `tasks`, `health`, `worktrees` (default: `auto`). |
+| `--color auto\|always\|never`, `--no-color` | ANSI color for `resume`, `usage`, `tasks`, `health`, `worktrees`, `claims` (default: `auto`). |
+| `--agent A`, `--note TEXT`, `--ttl-minutes N`, `--force` | `claim` / `release`: who holds the lease, a short note, lease length (default from config: 240) and takeover of another agent's live claim. |
 
 **Pipe `--json` into `bjq`** (from the [Blood tool suite](https://blood-lang.org); `jq` works too):
 
@@ -189,7 +194,44 @@ findings
 
 The radar is also exposed as the MCP tool `hemogram_worktrees`, so an agent can call it before creating a branch. Full data is available with `--json` (counts, branches, paths, per-file list up to 64 entries, findings with details).
 
-> **Roadmap:** explicit claims/leases (`hemogram claim`) and a TUI screen built on the same radar data.
+A radar without a way to reserve the next task only warns. **Claims** close that gap.
+
+---
+
+## Claims
+
+A claim is a short-lived lease on a `(project, task)` pair, optionally held by an agent, stored in Hemogram's own state file — the only file it ever writes:
+
+```text
+~/.local/state/hemogram/claims.json      # override with state_dir or HEMOGRAM_STATE_DIR
+```
+
+```console
+$ hemogram claim dev-342-fix --project apps --agent thor --note "pagination refactor"
+claimed apps/dev-342-fix for @thor until 2026-12-27 23:53
+
+$ hemogram claim dev-342-other --project apps --agent odin
+hemogram: apps/dev-342-other is already claimed by @thor (3h 59m left); use --force to take it over
+
+$ hemogram claims
+Hemogram claims · 2026-12-27 23:23 · 1 active
+  apps  dev-342-fix  @thor  until 2026-12-27 23:53 (3h 59m left)  pagination refactor
+
+$ hemogram release dev-342-anything --project apps --agent thor
+released 1 claim(s) for apps/dev-342-anything
+```
+
+| Rule | Behavior |
+| --- | --- |
+| **Matching** | Same project and same task, or the same issue key (`dev-342-fix` and `dev-342-copy` both target `dev-342`). |
+| **Lease** | Expires after `--ttl-minutes` (default `claim_ttl_minutes`, 240 = 4 h). Expired claims are ignored and pruned on the next write. |
+| **Renew** | Claiming again as the same agent replaces its previous claim and restarts the lease. |
+| **Conflict** | A live claim held by another agent refuses the claim (exit code 1) and names the holder and remaining time. `--force` replaces it. |
+| **Release** | `hemogram release <task> --project P [--agent A]`; omitting `--agent` releases whatever agent holds it. |
+| **Radar** | `hemogram worktrees` lists active claims and marks matching worktrees `claimed @agent until …`. |
+| **Write scope** | Only `claims.json`, written atomically. OpenCode, Engram, the vault and git stay read-only. |
+
+Typical agent loop: `hemogram_worktrees` → `hemogram_claim` → work in the worktree → `hemogram_release` (or let the lease expire).
 
 ---
 
@@ -216,10 +258,13 @@ The radar is also exposed as the MCP tool `hemogram_worktrees`, so an agent can 
 | `hemogram_resume` | `project?`, `limit?` | Journal + worktrees, sessions, memories, todos, notes, tasks per project. |
 | `hemogram_usage` | `days?` | Cost, tokens and runs per project, agent role and model. |
 | `hemogram_tasks` | `project?`, `since?` | Open vault checkboxes, dated notes first. |
-| `hemogram_worktrees` | `project?` | Worktree radar: branch, dirty status, collision findings. |
+| `hemogram_worktrees` | `project?` | Worktree radar: branch, dirty status, collision findings, active claims. |
+| `hemogram_claims` | `project?` | Active claims from `claims.json`. |
+| `hemogram_claim` | `project`, `task`, `agent?`, `note?`, `ttl_minutes?`, `force?` | Reserve a task or issue key; refuses a live claim held by another agent unless `force: true`. |
+| `hemogram_release` | `project`, `task`, `agent?` | Release matching claims. |
 | `hemogram_health` | — | Source status, sizes, free pages, warnings. |
 
-Every reply is plain text wrapped as one MCP text content block; `tools/call` for an unknown tool returns `isError: true`.
+Every reply is plain text wrapped as one MCP text content block; `tools/call` for an unknown tool returns `isError: true`. `hemogram_claim` and `hemogram_release` are the only tools with a side effect, and it is limited to Hemogram's own claims file.
 
 <details>
 <summary>Smoke test without an OpenCode session</summary>
@@ -247,6 +292,8 @@ Everything is optional. Precedence: defaults → `~/.config/hemogram/config.toml
 # daily_folder = "Daily Notes"
 # active_minutes = 120               # worktree radar: activity window
 # stale_days = 14                    # worktree radar: dirty worktrees older than this are stale
+# state_dir = "~/.local/state/hemogram"  # claims.json lives here
+# claim_ttl_minutes = 240            # default lease length for hemogram claim
 
 # Agent names recorded by OpenCode → roles shown next to them.
 [roles]
@@ -266,6 +313,7 @@ keywords = ["TASK-", "Reports"]
 | `HEMOGRAM_ENGRAM_DB` | Engram database path |
 | `HEMOGRAM_VAULT` | Obsidian vault path |
 | `HEMOGRAM_CONFIG` | Config file path |
+| `HEMOGRAM_STATE_DIR` | Directory holding `claims.json` |
 
 Notes are assigned to a project by its rule when one exists, otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `TASK-` do not match words like `task-list`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.
 
@@ -326,7 +374,8 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `opencode.blood` | Read-only `bsqlite` adapter: sessions + project base, worktree split, open todos, model id from the JSON column. |
 | `engram.blood` | Read-only `bsqlite` adapter: memories (no `session_summary`), review-due flags, worktree session directories. |
 | `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`. |
-| `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings. |
+| `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings, claim badges. |
+| `claims.blood` | Worktree claims: leases in `<state_dir>/claims.json`, issue-key matching, conflict/force rules, atomic save. |
 | `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules, agent roles, radar windows. |
 | `core.blood` | Aggregation into views: resume, usage, health, tasks. Sorting and totals use integer cents. |
 | `model.blood` | `@derive(std.Json)` views shared by `--json` and tests. |
@@ -336,7 +385,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `main.blood` | CLI parsing and dispatch. |
 | `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, **29 cases**) and never touch your real databases: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, renderers (plain and colored) and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **34 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, renderers (plain and colored) and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
@@ -348,15 +397,15 @@ blood lint          # style and dead code (dependency advisories may appear)
 
 ## Status and roadmap
 
-`0.2.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.3.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
 - [x] Read-only adapters: OpenCode, Engram, Obsidian
 - [x] CLI: `resume`, `brief`, `usage`, `tasks`, `health`, `init`
-- [x] MCP server over stdio (five tools)
+- [x] MCP server over stdio (eight tools)
 - [x] JSON / JSONL output for `bjq`
 - [x] Terminal colors (red / violet palette, `--color`, `NO_COLOR`)
 - [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees)
-- [ ] Explicit claims / leases (`hemogram claim`) checked by agents before opening a worktree
+- [x] Explicit claims / leases (`hemogram claim` / `release` / `claims`) checked by agents before opening a worktree
 - [ ] Terminal UI with Blood's `pkg/tui`
 - [ ] Session-start brief hook and optional vault index for very large vaults
 
