@@ -1,0 +1,359 @@
+/// Read-only worktree radar. It finds worktrees touched by OpenCode or Engram sessions, reads
+/// their branch and working-tree status with Blood's pure local `pkg/git` library (no git binary,
+/// no index writes), and flags likely collisions: shared dirty paths and duplicate task keys.
+namespace hemogram.radar
+
+@derive(std.Json)
+pub struct WorktreeView {
+    pub project: str,
+    pub task: str,
+    pub branch: str,
+    pub path: str,
+    pub runtime: str,
+    pub exists: bool,
+    pub active: bool,
+    pub stale: bool,
+    pub last_active: str,
+    pub last_active_ms: i64,
+    pub agent: str,
+    pub dirty: u64,
+    pub staged: u64,
+    pub unstaged: u64,
+    pub untracked: u64,
+    pub conflicts: u64,
+    pub files: Vec<str>,
+    pub git_error: str,
+}
+
+@derive(std.Json)
+pub struct FindingView {
+    pub project: str,
+    pub kind: str,
+    pub a: str,
+    pub b: str,
+    pub detail: str,
+}
+
+@derive(std.Json)
+pub struct RadarDoc {
+    pub generated_at: str,
+    pub active_minutes: i64,
+    pub stale_days: i64,
+    pub worktrees: Vec<WorktreeView>,
+    pub findings: Vec<FindingView>,
+    pub active: u64,
+    pub dirty: u64,
+    pub stale: u64,
+}
+
+struct Candidate {
+    path: str,
+    base: str,
+    project: str,
+    task: str,
+    last_ms: i64,
+    agent: str,
+    runtime: str,
+}
+
+priv fn find_cand(xs: Vec<Candidate>, path: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// Task key used to spot two worktrees aimed at the same issue: `dev-342-ws-session` and
+/// `dev-342` both become `dev-342`; a slug whose second segment is not numeric is its own key.
+pub fn issue_key(task: str) -> str {
+    let t: str = hemogram.util.lower(task)
+    let first: Option<u64> = (try std.text.find(t, "-")).ok()
+    if first is .None { return t.clone() }
+    let p1: u64 = first ?? 0
+    let rest: str = t[p1 + 1..].clone()
+    let second: Option<u64> = (try std.text.find(rest, "-")).ok()
+    let num: str = if second is .Some(i) { rest[0..i].clone() } else { rest.clone() }
+    if num.is_empty() { return t.clone() }
+    for i in 0..num.len() {
+        let c: u8 = num.byte(i)
+        if c < 48u8 || c > 57u8 { return t.clone() }
+    }
+    t[0..p1 + 1u64 + num.len()].clone()
+}
+
+/// Worktree candidates seen in OpenCode sessions and Engram session directories, merged by path.
+/// When both runtimes touched a path its runtime reads `mixed`.
+priv fn candidates(oc: hemogram.opencode.OcData, en: hemogram.engram.EngData) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for s in oc.sessions {
+        if s.task.is_empty() || s.directory.is_empty() { continue }
+        if find_cand(out, s.directory) is .Some(i) {
+            if s.updated_ms >= out[i].last_ms {
+                out[i].last_ms = s.updated_ms
+                out[i].agent = s.agent.clone()
+            }
+            if out[i].runtime == "claude" { out[i].runtime = "mixed".clone() }
+        } else {
+            out.push(Candidate {
+                path: s.directory.clone(),
+                base: s.base.clone(),
+                project: s.project.clone(),
+                task: s.task.clone(),
+                last_ms: s.updated_ms,
+                agent: s.agent.clone(),
+                runtime: "opencode".clone(),
+            })
+        }
+    }
+    for es in en.sessions {
+        let (ebase, etask) = hemogram.util.split_worktree(es.directory, "")
+        if etask.is_empty() { continue }
+        let ms: i64 = hemogram.util.parse_utc_ms(es.started)
+        if find_cand(out, es.directory) is .Some(i) {
+            if ms > out[i].last_ms { out[i].last_ms = ms }
+            if out[i].runtime == "opencode" { out[i].runtime = "mixed".clone() }
+            continue
+        }
+        let is_claude: bool = es.directory.contains("/.claude/worktrees/")
+        let project: str = if is_claude { hemogram.util.project_key(ebase) } else { hemogram.util.lower(es.project) }
+        let base: str = if is_claude { ebase.clone() } else { "".clone() }
+        let runtime: str = if is_claude { "claude".clone() } else { "opencode".clone() }
+        out.push(Candidate {
+            path: es.directory.clone(),
+            base,
+            project,
+            task: etask.clone(),
+            last_ms: ms,
+            agent: "".clone(),
+            runtime,
+        })
+    }
+    out
+}
+
+priv fn shared_files(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a {
+        if b.contains(x.clone()) { out.push(x.clone()) }
+    }
+    out
+}
+
+/// Pairwise findings inside a project: same dirty path (overlap) or same issue key (same_task).
+pub fn findings(ws: Vec<WorktreeView>) -> Vec<FindingView> {
+    let out: Vec<FindingView> = []
+    for i in 0..ws.len() {
+        for j in i + 1..ws.len() {
+            if ws[i].project != ws[j].project { continue }
+            let shared: Vec<str> = shared_files(ws[i].files.clone(), ws[j].files.clone())
+            if shared.len() > 0 {
+                let detail: str = "${shared.len()} shared: "
+                let cap: u64 = std.num.min(shared.len(), 4u64)
+                for k in 0..cap {
+                    if k > 0 { detail.push(", ") }
+                    detail.push(shared[k].clone())
+                }
+                if shared.len() > cap { detail.push(" (+${shared.len() - cap} more)") }
+                out.push(FindingView { project: ws[i].project.clone(), kind: "overlap".clone(), a: ws[i].task.clone(), b: ws[j].task.clone(), detail })
+            }
+            let ka: str = issue_key(ws[i].task)
+            let kb: str = issue_key(ws[j].task)
+            if ka == kb && !ka.is_empty() {
+                out.push(FindingView { project: ws[i].project.clone(), kind: "same_task".clone(), a: ws[i].task.clone(), b: ws[j].task.clone(), detail: "both target ${ka}" })
+            }
+        }
+    }
+    out
+}
+
+/// True when any path segment starts with `.` (tool state such as `.claude/`, `.env`, editor
+/// settings). Hidden paths are not source work and are left out of radar counts and overlaps.
+pub fn hidden_path(path: str) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= path.len() {
+        if i == path.len() || path.byte(i) == 47u8 {
+            if i > start && path.byte(start) == 46u8 { return true }
+            start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn scan_one(c: Candidate, now_ms: i64, active_minutes: i64, stale_days: i64) -> WorktreeView needs { std.sys.Fs, std.sys.Clock } {
+    let view: WorktreeView = WorktreeView {
+        project: c.project.clone(),
+        task: c.task.clone(),
+        branch: "".clone(),
+        path: c.path.clone(),
+        runtime: c.runtime.clone(),
+        exists: false,
+        active: false,
+        stale: false,
+        last_active: hemogram.util.local_stamp(c.last_ms),
+        last_active_ms: c.last_ms,
+        agent: c.agent.clone(),
+        dirty: 0u64,
+        staged: 0u64,
+        unstaged: 0u64,
+        untracked: 0u64,
+        conflicts: 0u64,
+        files: [],
+        git_error: "".clone(),
+    }
+    let exists: bool = try { std.sys.Fs.exists(c.path)? } catch { std.sys.IoError { .. } => false }
+    view.exists = exists
+    if !exists {
+        view.branch = "-".clone()
+        view.git_error = "path missing".clone()
+    } else {
+        let repo_opt: Option<git.Repo> = (try git.open(c.path)).ok()
+        match repo_opt {
+            .Some(repo) => {
+                let br_opt: Option<str> = try { git.refs.head_branch(repo)? } catch { _ => .None }
+                view.branch = br_opt ?? "(detached)"
+                let opts: git.status.Options = git.status.Options {
+                    include_untracked: true,
+                    include_ignored: false,
+                    respect_ignore: true,
+                    recurse_untracked_dirs: false,
+                }
+                let entries: Option<Vec<git.status.Entry>> = (try git.status.status(repo, opts)).ok()
+                match entries {
+                    .Some(list) => {
+                        let visible: u64 = 0
+                        for e in list {
+                            if hidden_path(e.path) { continue }
+                            // Untracked directories are usually generated output (reports, builds):
+                            // kept out of dirty counts and overlap checks; untracked files count.
+                            if e.worktree == git.status.WorktreeState.Untracked && e.path.ends_with("/") { continue }
+                            visible += 1
+                            if e.conflict != git.status.ConflictState.None { view.conflicts += 1 }
+                            if e.worktree == git.status.WorktreeState.Untracked {
+                                view.untracked += 1
+                            } else {
+                                if e.index != git.status.IndexState.Unchanged { view.staged += 1 }
+                                if e.worktree != git.status.WorktreeState.Unchanged { view.unstaged += 1 }
+                            }
+                            if view.files.len() < 64u64 { view.files.push(e.path.clone()) }
+                        }
+                        view.dirty = visible
+                    },
+                    .None => view.git_error = "git status failed".clone(),
+                }
+            },
+            .None => view.git_error = "not a git worktree".clone(),
+        }
+    }
+    view.active = c.last_ms > 0i64 && now_ms - c.last_ms <= active_minutes * 60_000i64
+    view.stale = view.dirty > 0u64 && c.last_ms > 0i64 && now_ms - c.last_ms > stale_days * 86_400_000i64
+    view
+}
+
+/// Scans every candidate worktree (optionally filtered by project substring) and builds the doc.
+pub fn build(
+    cfg: hemogram.config.Config,
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    ctx: hemogram.core.Ctx,
+) -> RadarDoc needs { std.sys.Fs, std.sys.Clock } {
+    let filter: str = hemogram.util.lower(ctx.filter)
+    let cands: Vec<Candidate> = candidates(oc, en)
+    let wts: Vec<WorktreeView> = []
+    for c in cands {
+        if !filter.is_empty() && !c.project.contains(filter) { continue }
+        wts.push(scan_one(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
+    }
+    wts.sort_by { (a: WorktreeView, b: WorktreeView) -> Ordering => if a.project == b.project { b.last_active_ms.cmp(a.last_active_ms) } else { a.project.cmp(b.project) } }
+    let fnds: Vec<FindingView> = findings(wts)
+    let n_active: u64 = 0
+    let n_dirty: u64 = 0
+    let n_stale: u64 = 0
+    for w in wts {
+        if w.active { n_active += 1 }
+        if w.dirty > 0u64 { n_dirty += 1 }
+        if w.stale { n_stale += 1 }
+    }
+    RadarDoc {
+        generated_at: ctx.generated_at.clone(),
+        active_minutes: cfg.active_minutes,
+        stale_days: cfg.stale_days,
+        worktrees: wts,
+        findings: fnds,
+        active: n_active,
+        dirty: n_dirty,
+        stale: n_stale,
+    }
+}
+
+test "hidden_path skips dot files and dot directories" {
+    assert hidden_path(".claude/settings.local.json")
+    assert hidden_path(".env")
+    assert hidden_path("src/.cache/x.ts")
+    assert !hidden_path("src/app.ts")
+    assert !hidden_path("README.md")
+    assert !hidden_path("apps/README.md")
+}
+
+test "issue_key groups slugs by numeric second segment" {
+    assert issue_key("dev-342-ws-session-hydration") == "dev-342"
+    assert issue_key("DEV-342") == "dev-342"
+    assert issue_key("dev-342") == "dev-342"
+    assert issue_key("cosmic-orchid") == "cosmic-orchid"
+    assert issue_key("task1") == "task1"
+    assert issue_key("dev-abc-fix") == "dev-abc-fix"
+}
+
+test "candidates merge OpenCode and Engram worktrees by path" {
+    let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+        ok: true, error: "", schema: "session_v2",
+        sessions: [
+            hemogram.opencode.OcSession { id: "a", title: "t", agent: "odin", model: "m", base: "/r/apps", directory: "/r/apps/.claude/worktrees/dev-1", task: "dev-1", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: 1000, is_child: false, automated: false },
+        ],
+        todos: [],
+    }
+    let en: hemogram.engram.EngData = hemogram.engram.EngData {
+        ok: true, error: "", observations: 0, memories: [], due: 0,
+        sessions: [
+            hemogram.engram.EngSession { project: "apps", directory: "/r/apps/.claude/worktrees/dev-1", started: "2026-12-23 10:00:00" },
+            hemogram.engram.EngSession { project: "apps", directory: "/r/apps/.claude/worktrees/dev-2", started: "2026-12-23 11:00:00" },
+            hemogram.engram.EngSession { project: "apps", directory: "/r/apps", started: "2026-12-23 12:00:00" },
+        ],
+    }
+    let cands: Vec<Candidate> = candidates(oc, en)
+    assert cands.len() == 2
+    assert cands[0].path == "/r/apps/.claude/worktrees/dev-1"
+    assert cands[0].runtime == "mixed"
+    assert cands[0].last_ms == hemogram.util.parse_utc_ms("2026-12-23 10:00:00")
+    assert cands[1].task == "dev-2"
+    assert cands[1].runtime == "claude"
+    assert cands[1].project == "apps"
+}
+
+priv fn wt(project: str, task: str, files: Vec<str>) -> WorktreeView {
+    WorktreeView {
+        project: project.clone(), task: task.clone(), branch: "b".clone(), path: "/p".clone(), runtime: "opencode".clone(),
+        exists: true, active: true, stale: false, last_active: "t".clone(), last_active_ms: 1i64, agent: "".clone(),
+        dirty: files.len(), staged: 0, unstaged: 0, untracked: 0, conflicts: 0, files: files.clone(), git_error: "".clone(),
+    }
+}
+
+test "findings report overlaps and duplicate task keys within a project" {
+    let ws: Vec<WorktreeView> = [
+        wt("apps", "dev-342-a", ["src/app.ts", "README.md"]),
+        wt("apps", "dev-342-b", ["src/app.ts", "docs/x.md"]),
+        wt("apps", "cosmic-orchid", ["README.md"]),
+        wt("finance", "dev-342-c", ["src/app.ts"]),
+    ]
+    let f: Vec<FindingView> = findings(ws)
+    let overlaps: u64 = 0
+    let same: u64 = 0
+    for x in f {
+        assert x.project != "finance"
+        if x.kind == "overlap" { overlaps += 1 }
+        if x.kind == "same_task" { same += 1 }
+    }
+    assert overlaps == 2
+    assert same == 1
+}
