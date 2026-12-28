@@ -239,25 +239,33 @@ Typical agent loop: `hemogram_worktrees` → `hemogram_claim` → work in the wo
 
 ## Terminal UI
 
-`hemogram tui` is a full-screen, keyboard-driven view over the same data, built with Blood's own [`pkg/tui`](https://github.com/anomalyco/blood/tree/dev/pkg/tui) (retained-frame, whole-cell layout; no browser, no GPU, no extra runtime). It needs an interactive terminal; when stdin or stdout is not a TTY it prints a hint and exits with code 2.
+`hemogram tui` is a full-screen, keyboard-driven view over the same data, built with Blood's own [`pkg/tui`](https://github.com/anomalyco/blood/tree/dev/pkg/tui) (retained-frame, whole-cell layout; no browser, no GPU, no extra runtime). On start it shows an inline loading splash — a braille spinner while it reads OpenCode, Engram and Obsidian, then live `scanning worktrees n/total` progress as each worktree is inspected — before switching to the alternate screen. It needs an interactive terminal; when stdin or stdout is not a TTY it prints a hint and exits with code 2.
 
 ```text
- HEMOGRAM  projects  radar                                    2026-12-28 00:27
- PROJECTS                     == apps   /home/dev/workspace/apps
-  apps  · 3 wt · 2 todos      WORKTREES
-    ledger  · 1 wt · 1 due      dev-342-fix  ·  opencode  ·  4 sess  ·  1 mem  ·  odin (plan)  ·  claimed @odin  ·  Pagination…
-                                dev-357-copy  ·  claude  ·  3 mem  ·  last 1d
-                              RECENT SESSIONS
-                                2026-12-23 15:00  ·  odin (plan)  ·  gpt-5.5  ·  dev-342-fix  ·  Pagination audit  ·  $1.20
-                              MEMORY (Engram) · 1 review due
-                                2026-12-23 10:00  ·  decision  ·  Keep cursor pagination  [api/pagination]  (due)
- j/k move · PgUp/PgDn scroll · home/end · tab view · r refresh · q quit        loaded
+  ◆ HEMOGRAM  projects  radar                                              2026-12-28 00:27
+
+  ╭────────────────────────────────────╮  ╭──────────────────────────────────────────────────────────────╮
+  │ PROJECTS                         8 │  │ ◆ apps  /home/dev/workspace/apps                             │
+  │                                    │  │                                                              │
+  │  ▸ apps                            │  │ WORKTREES                                                    │
+  │       3 wt · 2 todos · 1 due       │  │   ● dev-342-fix    opencode    4 sessions    last 15:00      │
+  │                                    │  │       odin (plan)    claimed @odin    Pagination audit       │
+  │    ledger                          │  │   ● dev-357-copy    claude    3 memory sessions    last 1d   │
+  │       1 wt · 1 due                 │  │                                                              │
+  │                                    │  │ RECENT SESSIONS                                              │
+  │                                    │  │   2026-12-23 15:00    odin (plan)    gpt-5.5    dev-342-fix  │
+  │                                    │  │                                                              │
+  │                                    │  │ MEMORY (Engram)    1 review due                              │
+  │                                    │  │   2026-12-23 10:00    decision    Keep cursor pagination     │
+  ╰────────────────────────────────────╯  ╰──────────────────────────────────────────────────────────────╯
+
+  j/k  move   PgUp/PgDn  scroll   home/end  top/bottom   tab  view   r  refresh   q  quit      loaded
 ```
 
 | Area | What it shows |
 | --- | --- |
-| **projects** view | Project sidebar (worktrees, open todos, due reviews) and a detail pane: worktrees with claim badges, recent sessions, Engram memories, OpenCode todos, notes and vault tasks. |
-| **radar** view | Active claims, collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state and changed files. |
+| **projects** view | Bordered project sidebar (worktrees, open todos, due reviews on a second line, selected row highlighted) and a detail panel: two-line worktree rows with claim badges, then recent sessions, Engram memories, OpenCode todos, notes and vault tasks, separated by blank lines. |
+| **radar** view | Active claims, two-line collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state on the first line and details/files below. |
 
 | Key | Action |
 | --- | --- |
