@@ -7,7 +7,9 @@
   - **radar** view: active claims, collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state and changed files.
   - Keys: `j`/`k` or arrows move the project selection, `PgDn`/`PgUp` (or `d`/`u`) scroll, `Home`/`g` and `End` jump, `Tab` (or `1`/`2`) switches views, `r` reloads every source and the radar, `q`/`Esc`/`Ctrl-C` quits.
   - Palette matches the CLI (Blood red + violet) via `pkg/tui` colors; the architecture diagram now shows the TUI as a shipped surface.
-- Headless tests with `tui.TestApp`: drawing both views, selection/view/scroll/refresh/quit keys and sidebar labels (38 tests total).
+  - **Animated loading splash** on start: a braille spinner while reading OpenCode, Engram and Obsidian, then live `scanning worktrees n/total` progress as each candidate is inspected (radar exposes `candidates`, `scan_candidate` and `finish` so the loop can tick the spinner), cleared before the alternate screen opens.
+  - **Roomier layout**: bordered sidebar and detail/radar panels with padding, a header bar with underlined active tab, blank-line separation between sections, two-line worktree and finding rows, wrapped footer key hints, and a highlighted selected project.
+- Headless tests with `tui.TestApp`: drawing both views, selection/view/scroll/refresh/quit keys, sidebar badges and spinner glyphs (38 tests total).
 
 ## 0.3.0 — 2026-12-27
 
