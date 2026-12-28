@@ -1,0 +1,103 @@
+/// Inline loading spinner for CLI commands. Drawn on stderr only when stderr is a terminal, so
+/// stdout stays clean for pipes, `--json`/`--jsonl`, briefs and the MCP server.
+namespace hemogram.progress
+
+pub struct Spinner {
+    pub active: bool,
+    pub frame: u64,
+    pub label: str,
+    pub detail: str,
+    pub style: hemogram.style.Style,
+    pub min_frames: u64,
+}
+
+priv fn enabled() -> bool needs { std.sys.Stdio, std.sys.Env } {
+    if !std.sys.Stdio.is_tty(2) { return false }
+    if std.sys.Env.var("TERM") is .Some(term) {
+        if term == "dumb" { return false }
+    }
+    if std.sys.Env.var("HEMOGRAM_NO_SPINNER") is .Some(v) {
+        if !v.is_empty() { return false }
+    }
+    true
+}
+
+priv fn color_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("NO_COLOR") is .Some(_) { return false }
+    if std.sys.Env.var("TERM") is .Some(term) {
+        if term == "dumb" { return false }
+    }
+    true
+}
+
+priv fn emit(sp: Spinner) needs { std.sys.Stdio } {
+    if !sp.active { return }
+    let glyph: str = tui.kit.spinner_glyph(sp.frame, tui.kit.SpinnerStyle.Braille)
+    let out: str = "\r\u{1b}[2K  ${sp.style.bold_red("◆")} ${sp.style.red(glyph)}  ${sp.style.bold_violet(sp.label)}"
+    if !sp.detail.is_empty() { out.push("  ${sp.style.dim(sp.detail)}") }
+    let _ = try { std.sys.Stdio.write_err_bytes(out)? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn clear() needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_err_bytes("\r\u{1b}[2K")? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Starts a spinner for `label` / `detail` when stderr is interactive; otherwise inactive.
+pub fn start(label: str, detail: str) -> Spinner needs { std.sys.Stdio, std.sys.Env } {
+    let active: bool = enabled()
+    let style: hemogram.style.Style = if active && color_enabled() { hemogram.style.Style.colored() } else { hemogram.style.Style.plain() }
+    let sp: Spinner = Spinner {
+        active,
+        frame: 0u64,
+        label: label.clone(),
+        detail: detail.clone(),
+        style,
+        min_frames: 6u64,
+    }
+    emit(sp)
+    sp
+}
+
+/// Advances the spinner to a new phase and redraws the line.
+pub fn step(mut sp: Spinner, label: str, detail: str) needs { std.sys.Stdio } {
+    if !sp.active { return }
+    sp.label = label.clone()
+    sp.detail = detail.clone()
+    sp.frame += 1u64
+    emit(sp)
+}
+
+/// Clears the spinner line, padding a few frames so quick commands still show visible feedback.
+pub fn finish(mut sp: Spinner) needs { std.sys.Stdio, std.sys.Clock } {
+    if !sp.active { return }
+    while sp.frame < sp.min_frames {
+        std.time.sleep(std.time.millis(40i64))
+        sp.frame += 1u64
+        emit(sp)
+    }
+    clear()
+}
+
+test "spinner draws frames on a tty and stays silent when stderr is not a tty" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.clear_stderr()
+        let sp: Spinner = start("reading sources", "OpenCode")
+        step(mut sp, "reading sources", "Engram")
+        sp.min_frames = 0u64
+        finish(mut sp)
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert err.contains("reading sources")
+        assert err.contains("Engram")
+        assert err.contains("\r")
+        assert err.ends_with("\r\u{1b}[2K")
+    }
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        std.sys.Stdio.Capture.clear_stderr()
+        let sp: Spinner = start("reading sources", "OpenCode")
+        step(mut sp, "reading sources", "Engram")
+        finish(mut sp)
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+    }
+}

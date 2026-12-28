@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
   <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.25-a78bfa?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.1-8b5cf6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.5.0-8b5cf6?style=flat-square">
 </p>
 
 <h1 align="center">Hemogram</h1>
@@ -59,6 +59,7 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
 - [Install](#install)
 - [How it works](#how-it-works)
 - [CLI](#cli)
+- [Focus](#focus)
 - [Worktree radar](#worktree-radar)
 - [Claims](#claims)
 - [Terminal UI](#terminal-ui)
@@ -120,13 +121,14 @@ Each adapter is small and independent. When both OpenCode and Engram touched a w
 ```console
 hemogram resume    [--project P] [--limit N] [--json | --jsonl]   # journal + worktrees, sessions, memories, todos, notes, tasks
 hemogram brief     [--project P] [--limit N] [--json]             # the same as Markdown to paste into an agent session
+hemogram focus     [QUERY] [--project P] [--limit N] [--brief]    # focused context: claims, worktrees, ranked memories, todos
 hemogram usage     [--days N] [--json | --jsonl]                  # cost, tokens and runs per project, agent role and model
 hemogram tasks     [--project P] [--since N] [--json | --jsonl]   # open checkboxes from the vault
 hemogram worktrees [--project P] [--json | --jsonl]               # radar: branch, dirty files, collisions, claims, stale
 hemogram claims    [--project P] [--json]                         # active claims (leases) from Hemogram's state file
 hemogram claim     <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force]
 hemogram release   <task> --project P [--agent A]                 # release matching active claims
-hemogram tui                                                      # interactive terminal UI (project detail + radar)
+hemogram tui                                                      # interactive terminal UI (project detail + radar + focus)
 hemogram health    [--json]                                       # source status, database sizes, free pages, warnings
 hemogram mcp                                                      # MCP server over stdio (JSON-RPC 2.0, one message per line)
 hemogram init                                                     # write a config template
@@ -135,12 +137,15 @@ hemogram init                                                     # write a conf
 | Flag | Meaning |
 | --- | --- |
 | `--project P` | Lowercase project key or any substring (`apps`, `finance`, `ledger`). Without it, `resume` shows the 8 most recently active projects; `--json` lists all. |
-| `--limit N` | Sessions, memories, todos, notes and tasks per project (default 3, max 20). For `worktrees`, worktree lines per project (default 12). |
+| `--limit N` | Sessions, memories, todos, notes and tasks per project (default 3; `focus` default 5; max 20). For `worktrees`, worktree lines per project (default 12). |
 | `--days N` | `usage` window in days (default 30; `0` = all time). |
 | `--since N` | `tasks` only from notes dated within the last `N` days; undated tasks are left out in that mode. |
 | `--json` / `--jsonl` | Whole document, or one JSON object per line. Never colored. |
-| `--color auto\|always\|never`, `--no-color` | ANSI color for `resume`, `usage`, `tasks`, `health`, `worktrees`, `claims` (default: `auto`). |
+| `--color auto\|always\|never`, `--no-color` | ANSI color for `resume`, `focus`, `usage`, `tasks`, `health`, `worktrees`, `claims` (default: `auto`). |
+| `--brief` | `focus`: print the pack as plain Markdown for pasting or a session-start hook. |
 | `--agent A`, `--note TEXT`, `--ttl-minutes N`, `--force` | `claim` / `release`: who holds the lease, a short note, lease length (default from config: 240) and takeover of another agent's live claim. |
+
+Human CLI commands (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) show an inline braille loading spinner on **stderr** while reading sources and scanning worktrees, then clear it before printing output. It only activates when stderr is a TTY, so pipes, redirected output, `--json`/`--jsonl` pipelines and `hemogram mcp` stay clean; set `HEMOGRAM_NO_SPINNER=1` (or `TERM=dumb`) to disable it.
 
 **Pipe `--json` into `bjq`** (from the [Blood tool suite](https://blood-lang.org); `jq` works too):
 
@@ -159,6 +164,44 @@ sh /tmp/install-bjq.sh
 ```
 
 </details>
+
+---
+
+## Focus
+
+`hemogram focus` answers "what matters right now?" for a project, a free-text query, or both. It keeps the actionable slice and folds the rest behind `+N hidden` counts:
+
+- active claims and worktrees (branch, dirty state, claim badge, stale flag);
+- Engram memories: with a query, full-text search over the trigram FTS5 index (`observations_fts`, with a substring fallback for short terms or older stores), ranked with snippets; without a query, project memories with review-due first;
+- OpenCode open todos, Obsidian notes and open vault tasks matching the project rules, and recent non-automation sessions.
+
+```console
+$ hemogram focus auth token --project apps --limit 2
+Hemogram focus · 2026-12-28 13:15 · project apps · query auth token
+sources: opencode ok · engram ok · vault ok
+
+claims
+  apps  dev-342-fix  @thor  until 2026-12-28 17:00 (3h 45m left)  auth middleware
+worktrees
+  * dev-342-fix  apps  branch feat/auth  thor  claimed @thor  dirty 2
+engram memories
+  - [decision] Auth token rotation  auth  apps · 2026-12-23 14:00
+      Rotate access tokens after login and invalidate refresh families.
+  +3 hidden
+opencode todos
+  - [ ] Add the auth token regression test  — Auth middleware  high
+sessions
+  - Auth middleware refactor  thor  2026-12-28 11:20 · dev-342-fix · apps
+```
+
+Use `--brief` for a compact plain-Markdown context pack — the payload for a session-start hook or for pasting into an agent — and `--json` for pipelines. The MCP tool `hemogram_focus` exposes the same view with `query`, `project` and `limit` arguments.
+
+```sh
+hemogram focus --project apps --brief          # context pack at session start
+hemogram focus "migration plan" --brief        # topic-scoped pack across projects
+```
+
+The same project focus is the third TUI view (`3` / `f`).
 
 ---
 
@@ -242,7 +285,7 @@ Typical agent loop: `hemogram_worktrees` → `hemogram_claim` → work in the wo
 `hemogram tui` is a full-screen, keyboard-driven view over the same data, built with Blood's own [`pkg/tui`](https://github.com/anomalyco/blood/tree/dev/pkg/tui) (retained-frame, whole-cell layout; no browser, no GPU, no extra runtime). On start it shows an inline loading splash — a braille spinner while it reads OpenCode, Engram and Obsidian, then live `scanning worktrees n/total` progress as each worktree is inspected — before switching to the alternate screen. It needs an interactive terminal; when stdin or stdout is not a TTY it prints a hint and exits with code 2.
 
 ```text
-  ◆ HEMOGRAM  projects  radar                                              2026-12-28 00:27
+  ◆ HEMOGRAM  projects  radar  focus                                       2026-12-28 00:27
 
   ╭────────────────────────────────────╮  ╭──────────────────────────────────────────────────────────────╮
   │ PROJECTS                         8 │  │ ◆ apps  /home/dev/workspace/apps                             │
@@ -259,20 +302,21 @@ Typical agent loop: `hemogram_worktrees` → `hemogram_claim` → work in the wo
   │                                    │  │   2026-12-23 10:00    decision    Keep cursor pagination     │
   ╰────────────────────────────────────╯  ╰──────────────────────────────────────────────────────────────╯
 
-  j/k  move   PgUp/PgDn  scroll   home/end  top/bottom   tab  view   r  refresh   q  quit      loaded
+  j/k  move   PgUp/PgDn  scroll   home/end  top/bottom   tab/1-3  view   r  refresh   q  quit      loaded
 ```
 
 | Area | What it shows |
 | --- | --- |
 | **projects** view | Bordered project sidebar (worktrees, open todos, due reviews on a second line, selected row highlighted) and a detail panel: two-line worktree rows with claim badges, then recent sessions, Engram memories, OpenCode todos, notes and vault tasks, separated by blank lines. |
 | **radar** view | Active claims, two-line collision findings (`overlap`, `same_task`) and every worktree with branch, runtime, claimed/dirty/stale state on the first line and details/files below. |
+| **focus** view | The selected project's focused context: active claims and worktrees, Engram memories (review-due first), OpenCode todos, vault tasks, recent sessions and notes, with `+N hidden` counts for trimmed noise. |
 
 | Key | Action |
 | --- | --- |
-| `j` / `↓`, `k` / `↑` | Move the project selection (projects view). |
-| `PgDn` / `d`, `PgUp` / `u` | Scroll the detail pane or radar view. |
+| `j` / `↓`, `k` / `↑` | Move the project selection (projects and focus views). |
+| `PgDn` / `d`, `PgUp` / `u` | Scroll the detail, radar or focus pane. |
 | `Home` / `g`, `End` | Jump to the top / bottom. |
-| `Tab` (or `1` / `2`) | Switch between **projects** and **radar**. |
+| `Tab` (or `1` / `2` / `3`, `f`) | Cycle **projects** → **radar** → **focus**. |
 | `r` | Reload every source and rebuild the radar (claims included). |
 | `q`, `Esc`, `Ctrl-C` | Quit. |
 
@@ -301,6 +345,7 @@ The UI is covered by headless `tui.TestApp` tests (drawing, view switching, sele
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `hemogram_resume` | `project?`, `limit?` | Journal + worktrees, sessions, memories, todos, notes, tasks per project. |
+| `hemogram_focus` | `query?`, `project?`, `limit?` | Focused context: active claims, worktrees, ranked Engram memories with snippets, todos, tasks, sessions, notes and hidden counts. |
 | `hemogram_usage` | `days?` | Cost, tokens and runs per project, agent role and model. |
 | `hemogram_tasks` | `project?`, `since?` | Open vault checkboxes, dated notes first. |
 | `hemogram_worktrees` | `project?` | Worktree radar: branch, dirty status, collision findings, active claims. |
@@ -359,6 +404,7 @@ keywords = ["TASK-", "Reports"]
 | `HEMOGRAM_VAULT` | Obsidian vault path |
 | `HEMOGRAM_CONFIG` | Config file path |
 | `HEMOGRAM_STATE_DIR` | Directory holding `claims.json` |
+| `HEMOGRAM_NO_SPINNER` | Non-empty disables the CLI loading spinner on stderr |
 
 Notes are assigned to a project by its rule when one exists, otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `TASK-` do not match words like `task-list`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.
 
@@ -384,7 +430,7 @@ hemogram worktrees --no-color          # plain text
 ```
 
 - `auto` (default) colors only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`. `always` paints through a pipe; `never` disables.
-- `brief`, `--json`, `--jsonl` and MCP replies are **never** colored — the brief stays clean Markdown to paste into an agent session.
+- `brief`, `focus --brief`, `--json`, `--jsonl` and MCP replies are **never** colored — the brief stays clean Markdown to paste into an agent session.
 - Plain output is byte-for-byte the colored output with escape sequences stripped (a unit test enforces it).
 
 ---
@@ -421,7 +467,8 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`. |
 | `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings, claim badges. |
 | `claims.blood` | Worktree claims: leases in `<state_dir>/claims.json`, issue-key matching, conflict/force rules, atomic save. |
-| `tui_screen.blood` | `hemogram tui`: `pkg/tui` view with project sidebar + detail and a scrollable radar view; headless-tested state and key handling. |
+| `focus.blood` | Focus engine: ranks and trims claims, worktrees, Engram search hits, todos, tasks, sessions and notes per project/query. |
+| `tui_screen.blood` | `hemogram tui`: `pkg/tui` view with project sidebar + detail, scrollable radar and focus views; headless-tested state and key handling. |
 | `config.blood` | Defaults, TOML config (`pkg/toml`), vault auto-detection, project rules, agent roles, radar windows. |
 | `core.blood` | Aggregation into views: resume, usage, health, tasks. Sorting and totals use integer cents. |
 | `model.blood` | `@derive(std.Json)` views shared by `--json` and tests. |
@@ -431,7 +478,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `main.blood` | CLI parsing and dispatch. |
 | `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, **38 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, renderers (plain and colored), TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **45 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, Engram FTS query building, focus ranking/dedup, focus renderers/brief, TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
@@ -443,17 +490,18 @@ blood lint          # style and dead code (dependency advisories may appear)
 
 ## Status and roadmap
 
-`0.4.1` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.5.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
 - [x] Read-only adapters: OpenCode, Engram, Obsidian
-- [x] CLI: `resume`, `brief`, `usage`, `tasks`, `health`, `init`
-- [x] MCP server over stdio (eight tools)
+- [x] CLI: `resume`, `brief`, `focus`, `usage`, `tasks`, `health`, `init`
+- [x] Focus engine: query/project context pack with Engram full-text search (trigram FTS5), ranked snippets and hidden-item counts; `--brief` Markdown pack for session-start hooks
+- [x] MCP server over stdio (nine tools, including `hemogram_focus`)
 - [x] JSON / JSONL output for `bjq`
 - [x] Terminal colors (red / violet palette, `--color`, `NO_COLOR`)
 - [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees)
 - [x] Explicit claims / leases (`hemogram claim` / `release` / `claims`) checked by agents before opening a worktree
-- [x] Terminal UI with Blood's `pkg/tui` (`hemogram tui`: projects + radar, live refresh)
-- [ ] Session-start brief hook and optional vault index for very large vaults
+- [x] Terminal UI with Blood's `pkg/tui` (`hemogram tui`: projects + radar + focus, live refresh)
+- [ ] Optional vault index for very large vaults
 
 See [CHANGELOG.md](CHANGELOG.md) for the release history.
 

@@ -342,6 +342,199 @@ pub fn render_worktrees(doc: hemogram.radar.RadarDoc, st: hemogram.style.Style, 
     out
 }
 
+priv fn hidden_note(st: hemogram.style.Style, n: u64) -> str {
+    if n == 0u64 { return "" }
+    "  ${st.dim("+${n} hidden")}\n"
+}
+
+/// Text for `hemogram focus`: a compact, ranked context view (claims, worktrees, memories,
+/// todos, tasks, sessions, notes), with folded counts for everything trimmed by the limit.
+pub fn render_focus(doc: hemogram.model.FocusDoc, st: hemogram.style.Style) -> str {
+    let out: str = st.bold_red("Hemogram focus")
+    out.push(" · ${doc.generated_at}")
+    if !doc.project.is_empty() { out.push(" · ${st.violet("project ${doc.project}")}") }
+    if !doc.query.is_empty() { out.push(" · ${st.violet("query ${doc.query}")}") }
+    out.push("\n")
+    out.push(st.dim("sources: "))
+    let sep: str = ""
+    for s in doc.sources {
+        out.push(sep)
+        if s.ok { out.push("${s.name} ${st.green("ok")}") } else { out.push("${s.name} ${st.red("unavailable")}") }
+        sep = " · "
+    }
+    out.push("\n")
+
+    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
+    if !any {
+        out.push("\n${st.dim("nothing in focus")}\n")
+        return out
+    }
+
+    if doc.claims.len() > 0u64 || doc.hidden.claims > 0u64 {
+        out.push("\n${st.bold_violet("claims")}\n")
+        for c in doc.claims { out.push(claim_line(st, c)) }
+        out.push(hidden_note(st, doc.hidden.claims))
+    }
+    if doc.worktrees.len() > 0u64 || doc.hidden.worktrees > 0u64 {
+        out.push("\n${st.bold_violet("worktrees")}\n")
+        for w in doc.worktrees {
+            let marker: str = if w.active { st.bold_red("*") } else { st.dim("-") }
+            out.push("  ${marker} ${st.bold(w.task)}")
+            if !w.project.is_empty() { out.push(st.dim("  ${w.project}")) }
+            if !w.branch.is_empty() { out.push(st.dim("  branch ${w.branch}")) }
+            if !w.agent.is_empty() { out.push("  ${st.bold(w.agent)}") }
+            if !w.claim_agent.is_empty() { out.push("  ${st.bold_violet("claimed @${w.claim_agent}")}") }
+            if w.dirty == 0u64 && w.git_error.is_empty() { out.push("  ${st.green("clean")}") }
+            if w.dirty > 0u64 { out.push("  ${st.yellow("dirty ${w.dirty}")}") }
+            if w.stale { out.push("  ${st.yellow("stale")}") }
+            if !w.git_error.is_empty() { out.push("  ${st.red(w.git_error)}") }
+            out.push("\n")
+        }
+        out.push(hidden_note(st, doc.hidden.worktrees))
+    }
+    if doc.memories.len() > 0u64 || doc.hidden.memories > 0u64 {
+        out.push("\n${st.bold_violet("engram memories")}\n")
+        for m in doc.memories {
+            let marker: str = if m.due { st.yellow("!") } else { st.dim("-") }
+            out.push("  ${marker} ${st.violet("[${m.kind}]")} ${st.bold(m.title)}")
+            if !m.topic_key.is_empty() { out.push(st.dim("  ${m.topic_key}")) }
+            out.push(st.dim("  ${m.project} · ${m.updated}"))
+            if m.due { out.push(st.yellow("  review due")) }
+            out.push("\n")
+            if !m.snippet.is_empty() { out.push("      ${st.dim(m.snippet)}\n") }
+        }
+        out.push(hidden_note(st, doc.hidden.memories))
+    }
+    if doc.todos.len() > 0u64 || doc.hidden.todos > 0u64 {
+        out.push("\n${st.bold_violet("opencode todos")}\n")
+        for t in doc.todos {
+            out.push("  ${st.dim("- [ ]")} ${t.text}")
+            if !t.context.is_empty() { out.push(st.dim("  — ${t.context}")) }
+            if !t.tags.is_empty() { out.push(st.violet("  ${t.tags}")) }
+            out.push("\n")
+        }
+        out.push(hidden_note(st, doc.hidden.todos))
+    }
+    if doc.tasks.len() > 0u64 || doc.hidden.tasks > 0u64 {
+        out.push("\n${st.bold_violet("vault tasks")}\n")
+        for t in doc.tasks {
+            out.push("  ${st.dim("- [ ]")} ${t.text}")
+            out.push(st.dim("  — [[${hemogram.vault.note_title(t.context)}]]"))
+            if !t.date.is_empty() { out.push(st.dim(" (${t.date})")) }
+            if !t.tags.is_empty() { out.push(st.violet("  ${t.tags}")) }
+            out.push("\n")
+        }
+        out.push(hidden_note(st, doc.hidden.tasks))
+    }
+    if doc.sessions.len() > 0u64 || doc.hidden.sessions > 0u64 {
+        out.push("\n${st.bold_violet("sessions")}\n")
+        for s in doc.sessions {
+            out.push("  ${st.dim("-")} ${st.bold(s.title)}  ${st.violet(s.agent)}  ${st.dim("${s.updated} · ${s.worktree} · ${s.project}")}\n")
+        }
+        out.push(hidden_note(st, doc.hidden.sessions))
+    }
+    if doc.notes.len() > 0u64 || doc.hidden.notes > 0u64 {
+        out.push("\n${st.bold_violet("notes")}\n")
+        for n in doc.notes {
+            out.push("  ${st.dim("-")} ${st.bold("[[${n.title}]]")}  ${st.dim("${n.note} · ${n.date} · ${n.open_tasks} open")}\n")
+        }
+        out.push(hidden_note(st, doc.hidden.notes))
+    }
+    out
+}
+
+/// Plain Markdown context pack for `hemogram focus --brief`, meant for a session-start hook.
+pub fn render_focus_brief(doc: hemogram.model.FocusDoc) -> str {
+    let out: str = "# Hemogram focus — ${doc.generated_at}\n\n"
+    if doc.project.is_empty() { out.push("- project: _all_\n") } else { out.push("- project: `${doc.project}`\n") }
+    if doc.query.is_empty() { out.push("- query: _project focus_\n") } else { out.push("- query: `${doc.query}`\n") }
+    out.push("- sources: ")
+    let sep: str = ""
+    for s in doc.sources {
+        out.push(sep)
+        if s.ok { out.push("${s.name} ok") } else { out.push("${s.name} unavailable (${s.detail})") }
+        sep = " · "
+    }
+    out.push("\n")
+
+    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
+    if !any {
+        out.push("\nNothing in focus.\n")
+        return out
+    }
+    if doc.claims.len() > 0u64 {
+        out.push("\n## Active claims\n")
+        for c in doc.claims {
+            out.push("- **${c.project}/`${c.task}`** — @${c.agent} until ${c.expires} (${remaining_label(c.remaining_minutes)} left)")
+            if !c.note.is_empty() { out.push(" — ${hemogram.util.one_line(c.note)}") }
+            out.push("\n")
+        }
+        if doc.hidden.claims > 0u64 { out.push("- _+${doc.hidden.claims} hidden_\n") }
+    }
+    if doc.worktrees.len() > 0u64 {
+        out.push("\n## Worktrees\n")
+        for w in doc.worktrees {
+            out.push("- `${w.task}`")
+            if !w.project.is_empty() { out.push(" (${w.project})") }
+            if !w.branch.is_empty() { out.push(" — branch `${w.branch}`") }
+            if !w.agent.is_empty() { out.push(" · ${w.agent}") }
+            if !w.claim_agent.is_empty() { out.push(" · claimed @${w.claim_agent}") }
+            if w.dirty > 0u64 { out.push(" · dirty ${w.dirty}") } else { out.push(" · clean") }
+            if w.stale { out.push(" · stale") }
+            if !w.git_error.is_empty() { out.push(" · ${w.git_error}") }
+            out.push("\n")
+        }
+        if doc.hidden.worktrees > 0u64 { out.push("- _+${doc.hidden.worktrees} hidden_\n") }
+    }
+    if doc.memories.len() > 0u64 {
+        out.push("\n## Engram memories\n")
+        for m in doc.memories {
+            out.push("- **${m.title}** — `${m.kind}` · ${m.project} · ${m.updated}")
+            if !m.topic_key.is_empty() { out.push(" · `${m.topic_key}`") }
+            if m.due { out.push(" · review due") }
+            out.push("\n")
+            if !m.snippet.is_empty() { out.push("  - ${m.snippet}\n") }
+        }
+        if doc.hidden.memories > 0u64 { out.push("- _+${doc.hidden.memories} hidden_\n") }
+    }
+    if doc.todos.len() > 0u64 {
+        out.push("\n## OpenCode todos\n")
+        for t in doc.todos {
+            out.push("- [ ] ${t.text}")
+            if !t.context.is_empty() { out.push(" — ${t.context}") }
+            if !t.tags.is_empty() { out.push(" · ${t.tags}") }
+            out.push("\n")
+        }
+        if doc.hidden.todos > 0u64 { out.push("- _+${doc.hidden.todos} hidden_\n") }
+    }
+    if doc.tasks.len() > 0u64 {
+        out.push("\n## Vault tasks\n")
+        for t in doc.tasks {
+            out.push("- [ ] ${t.text} — [[${hemogram.vault.note_title(t.context)}]]")
+            if !t.date.is_empty() { out.push(" (${t.date})") }
+            if !t.tags.is_empty() { out.push(" · ${t.tags}") }
+            out.push("\n")
+        }
+        if doc.hidden.tasks > 0u64 { out.push("- _+${doc.hidden.tasks} hidden_\n") }
+    }
+    if doc.sessions.len() > 0u64 {
+        out.push("\n## Recent sessions\n")
+        for s in doc.sessions {
+            out.push("- **${s.title}** — ${s.agent} · ${s.updated} · ${s.worktree} · ${s.project}\n")
+        }
+        if doc.hidden.sessions > 0u64 { out.push("- _+${doc.hidden.sessions} hidden_\n") }
+    }
+    if doc.notes.len() > 0u64 {
+        out.push("\n## Notes\n")
+        for n in doc.notes {
+            out.push("- [[${n.title}]] — ${n.note} · ${n.date} · ${n.open_tasks} open\n")
+        }
+        if doc.hidden.notes > 0u64 { out.push("- _+${doc.hidden.notes} hidden_\n") }
+    }
+    out.push("\n_(Read-only focus generated by hemogram from OpenCode, Engram and the Obsidian vault.)_\n")
+    out
+}
+
 priv fn has_escape(s: str) -> bool {
     for i in 0..s.len() {
         if s.byte(i) == 27u8 { return true }
@@ -416,6 +609,39 @@ test "renderers produce stable lines" {
     assert hemogram.style.strip_ansi(tc) == tp
     assert tp.contains("- [ ] Ship #docs")
     assert tp.contains("[[plan]] (2026-12-23)")
+}
+
+test "focus renderers keep colors stripped and brief in markdown" {
+    let st: hemogram.style.Style = hemogram.style.Style.plain()
+    let doc: hemogram.model.FocusDoc = hemogram.model.FocusDoc {
+        generated_at: "2026-12-23 15:00", project: "apps", query: "auth token",
+        sources: [hemogram.model.SourceView { name: "opencode", ok: true, detail: "ok" }],
+        claims: [hemogram.claims.ClaimView { project: "apps", task: "dev-342-fix", issue_key: "dev-342", agent: "odin", note: "writing tests", created: "2026-12-23 15:00", expires: "2026-12-23 17:00", created_ms: 1i64, expires_ms: 2i64, remaining_minutes: 60i64 }],
+        worktrees: [hemogram.radar.WorktreeView { project: "apps", task: "dev-342-fix", branch: "feat/a", path: "/w/a", runtime: "opencode", exists: true, active: true, stale: false, last_active: "2026-12-23 15:00", last_active_ms: 1i64, agent: "odin", dirty: 2u64, staged: 1u64, unstaged: 1u64, untracked: 0u64, conflicts: 0u64, files: ["src/a.ts"], git_error: "", claim_agent: "odin", claim_note: "writing tests", claim_until: "2026-12-23 17:00", claim_expires_ms: 2i64 }],
+        memories: [hemogram.model.FocusMemory { id: 7i64, project: "apps", kind: "decision", title: "Token rotation", topic_key: "auth", updated: "2026-12-23 14:00", due: true, snippet: "Rotate tokens after login." }],
+        todos: [hemogram.model.FocusTask { project: "apps", source: "opencode", text: "Add test", context: "Token work", date: "2026-12-23", tags: "high" }],
+        tasks: [hemogram.model.FocusTask { project: "apps", source: "vault", text: "Rotate secret", context: "apps/auth.md", date: "2026-12-23", tags: "#auth" }],
+        sessions: [hemogram.model.FocusSession { project: "apps", id: "s1", title: "Token work", agent: "odin", model: "gpt", updated: "2026-12-23 15:00", worktree: "dev-342-fix", cost_usd: 1.0 }],
+        notes: [hemogram.model.FocusNote { project: "apps", note: "apps/auth.md", title: "Auth notes", date: "2026-12-23", open_tasks: 1u64 }],
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 1u64, memories: 1u64, todos: 0u64, tasks: 0u64, sessions: 1u64, notes: 0u64 },
+    }
+    let plain: str = render_focus(doc.clone(), st)
+    assert plain.contains("Hemogram focus")
+    assert plain.contains("project apps")
+    assert plain.contains("query auth token")
+    assert plain.contains("engram memories")
+    assert plain.contains("Rotate tokens after login.")
+    assert plain.contains("+1 hidden")
+    let colored: str = render_focus(doc.clone(), hemogram.style.Style.colored())
+    assert has_escape(colored)
+    assert hemogram.style.strip_ansi(colored) == plain
+    let brief: str = render_focus_brief(doc)
+    assert brief.starts_with("# Hemogram focus")
+    assert brief.contains("## Active claims")
+    assert brief.contains("## Engram memories")
+    assert brief.contains("Rotate tokens after login.")
+    assert brief.contains("+1 hidden")
+    assert !has_escape(brief)
 }
 
 test "worktree radar renders findings and keeps colored text identical when stripped" {

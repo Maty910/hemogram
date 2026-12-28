@@ -1,0 +1,449 @@
+/// Focus engine: turns OpenCode, Engram and Obsidian into a short, ranked context pack for a
+/// project and/or query. Pure selection over loaded sources; never writes and never calls out.
+namespace hemogram.focus
+
+priv fn has_key(keys: Vec<str>, name: str) -> bool {
+    let l: str = hemogram.util.lower(name)
+    for k in keys {
+        if k == l { return true }
+    }
+    false
+}
+
+priv fn add_key(mut keys: Vec<str>, key: str) {
+    let l: str = hemogram.util.lower(key)
+    for k in keys {
+        if k == l { return }
+    }
+    keys.push(l)
+}
+
+/// Extracts up to `max` bytes of `content` around the first matching query term and flattens
+/// newlines. Falls back to the start of the content when nothing matches.
+pub fn snippet(content: str, query: str, max: u64) -> str {
+    if max < 8u64 { return "" }
+    let flat: str = hemogram.util.one_line(content)
+    let lower: str = hemogram.util.lower(flat)
+    let found: i64 = -1i64
+    for t in hemogram.engram.query_terms(query) {
+        let at: Option<u64> = (try std.text.find(lower, t)).ok()
+        if at is .Some(i) {
+            if found < 0i64 || i.to_i64() < found { found = i.to_i64() }
+        }
+    }
+    let body_max: u64 = if max > 8u64 { max - 8u64 } else { max }
+    let at_u: u64 = if found > 0i64 { found.to_u64() } else { 0u64 }
+    let start: u64 = if at_u > 48u64 { flat.floor_char_boundary(at_u - 48u64) } else { 0u64 }
+    let hard_end: u64 = start + body_max
+    let end: u64 = if hard_end >= flat.len() { flat.len() } else { flat.floor_char_boundary(hard_end) }
+    let out: str = ""
+    if start > 0u64 { out.push("...") }
+    if end > start { out.push(flat[start..end].clone()) }
+    if end < flat.len() { out.push("...") }
+    out
+}
+
+/// Number of query terms present in `text` (all terms when query is empty).
+pub fn score_text(text: str, terms: Vec<str>) -> i64 {
+    if terms.len() == 0u64 { return 0i64 }
+    let l: str = hemogram.util.lower(text)
+    let s: i64 = 0i64
+    for t in terms {
+        if l.contains(t) { s += 1i64 }
+    }
+    s
+}
+
+priv fn score_fields(a: str, b: str, c: str, terms: Vec<str>) -> i64 {
+    score_text(a, terms) * 3i64 + score_text(b, terms) * 2i64 + score_text(c, terms)
+}
+
+struct WAcc {
+    score: i64,
+    active: i64,
+    dirty: i64,
+    last_ms: i64,
+    view: hemogram.radar.WorktreeView,
+}
+
+struct MAcc {
+    score: i64,
+    due: i64,
+    ms: i64,
+    view: hemogram.model.FocusMemory,
+}
+
+struct SAcc {
+    score: i64,
+    ms: i64,
+    view: hemogram.model.FocusSession,
+}
+
+struct TdAcc {
+    score: i64,
+    ms: i64,
+    view: hemogram.model.FocusTask,
+}
+
+struct NAcc {
+    score: i64,
+    ms: i64,
+    view: hemogram.model.FocusNote,
+}
+
+struct TkAcc {
+    score: i64,
+    date: str,
+    view: hemogram.model.FocusTask,
+}
+
+struct CAcc {
+    score: i64,
+    view: hemogram.claims.ClaimView,
+}
+
+fn empty_hidden() -> hemogram.model.FocusHidden {
+    hemogram.model.FocusHidden {
+        claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64,
+        tasks: 0u64, sessions: 0u64, notes: 0u64,
+    }
+}
+
+/// Builds the focus view from loaded sources: active claims and worktrees first, then relevant
+/// Engram memories, OpenCode todos, Obsidian tasks/notes, and recent sessions. Items are trimmed
+/// to `limit` per section and the remainder is reported in `hidden`.
+pub fn build(
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    search: hemogram.engram.EngSearch,
+    vd: hemogram.vault.VaultData,
+    resume: hemogram.model.ResumeDoc,
+    radar: hemogram.radar.RadarDoc,
+    claims: Vec<hemogram.claims.ClaimView>,
+    cfg: hemogram.config.Config,
+    ctx: hemogram.core.Ctx,
+    query: str,
+    project: str,
+    limit: u64,
+) -> hemogram.model.FocusDoc needs { std.sys.Clock } {
+    let cap: u64 = if limit < 1u64 { 1u64 } else { limit }
+    let terms: Vec<str> = hemogram.engram.query_terms(query)
+    let has_query: bool = terms.len() > 0u64
+    let keys: Vec<str> = []
+    for p in resume.projects {
+        add_key(mut keys, p.project)
+    }
+    let sources: Vec<hemogram.model.SourceView> = resume.sources.clone()
+    if has_query && !search.ok {
+        sources.push(hemogram.model.SourceView { name: "engram search", ok: false, detail: search.error.clone() })
+    }
+    let hidden: hemogram.model.FocusHidden = empty_hidden()
+
+    // Claims, soonest expiry first when no query; query relevance first otherwise.
+    let caccs: Vec<CAcc> = []
+    for c in claims {
+        if !has_key(keys, c.project) { continue }
+        let sc: i64 = if has_query { score_fields(c.task, c.agent, c.note, terms) + score_text(c.project, terms) } else { 0i64 }
+        if has_query && sc == 0i64 { continue }
+        caccs.push(CAcc { score: sc, view: c.clone() })
+    }
+    caccs.sort_by { (a: CAcc, b: CAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else { a.view.expires_ms.cmp(b.view.expires_ms) }
+        o
+    }
+    let focus_claims: Vec<hemogram.claims.ClaimView> = []
+    for i in 0..std.num.min(caccs.len(), cap) { focus_claims.push(caccs[i].view.clone()) }
+    hidden.claims = caccs.len() - focus_claims.len()
+
+    // Worktrees with branch/dirty/claim state, active first.
+    let waccs: Vec<WAcc> = []
+    for w in radar.worktrees {
+        if !has_key(keys, w.project) { continue }
+        let files: str = std.text.join(w.files, " ")
+        let sc: i64 = if has_query { score_fields(w.task, w.branch, "${w.agent} ${files}", terms) + score_text(w.project, terms) } else { 0i64 }
+        if has_query && sc == 0i64 { continue }
+        waccs.push(WAcc {
+            score: sc,
+            active: if w.active { 1i64 } else { 0i64 },
+            dirty: if w.dirty > 0u64 { 1i64 } else { 0i64 },
+            last_ms: w.last_active_ms,
+            view: w.clone(),
+        })
+    }
+    waccs.sort_by { (a: WAcc, b: WAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else if a.active != b.active { b.active.cmp(a.active) } else if a.dirty != b.dirty { b.dirty.cmp(a.dirty) } else { b.last_ms.cmp(a.last_ms) }
+        o
+    }
+    let focus_wts: Vec<hemogram.radar.WorktreeView> = []
+    for i in 0..std.num.min(waccs.len(), cap) { focus_wts.push(waccs[i].view.clone()) }
+    hidden.worktrees = waccs.len() - focus_wts.len()
+
+    // Memories: query uses Engram's ranked search hits; otherwise project memories, due first.
+    let focus_memories: Vec<hemogram.model.FocusMemory> = []
+    let mem_total: u64 = 0u64
+    if has_query {
+        let seen: Vec<str> = []
+        for h in search.hits {
+            if !project.is_empty() && !hemogram.util.lower(h.project).contains(hemogram.util.lower(project)) { continue }
+            mem_total += 1u64
+            let key: str = if h.topic_key.is_empty() { "#${h.id}" } else { hemogram.util.lower(h.topic_key) }
+            let dup: bool = false
+            for s in seen { if s == key { dup = true } }
+            if dup { continue }
+            seen.push(key)
+            if focus_memories.len() < cap {
+                focus_memories.push(hemogram.model.FocusMemory {
+                    id: h.id,
+                    project: hemogram.util.lower(h.project),
+                    kind: h.kind.clone(),
+                    title: h.title.clone(),
+                    topic_key: h.topic_key.clone(),
+                    updated: hemogram.util.stamp_minute(h.updated),
+                    due: h.due,
+                    snippet: snippet(h.content, query, 180u64),
+                })
+            }
+        }
+    } else {
+        let maccs: Vec<MAcc> = []
+        for m in en.memories {
+            if !has_key(keys, m.project) { continue }
+            maccs.push(MAcc {
+                score: 0i64,
+                due: if m.due { 1i64 } else { 0i64 },
+                ms: hemogram.util.parse_utc_ms(m.updated),
+                view: hemogram.model.FocusMemory {
+                    id: m.id,
+                    project: hemogram.util.lower(m.project),
+                    kind: m.kind.clone(),
+                    title: m.title.clone(),
+                    topic_key: m.topic_key.clone(),
+                    updated: hemogram.util.stamp_minute(m.updated),
+                    due: m.due,
+                    snippet: "",
+                },
+            })
+        }
+        maccs.sort_by { (a: MAcc, b: MAcc) -> Ordering =>
+            let o: Ordering = if a.due != b.due { b.due.cmp(a.due) } else { b.ms.cmp(a.ms) }
+            o
+        }
+        mem_total = maccs.len()
+        for i in 0..std.num.min(maccs.len(), cap) { focus_memories.push(maccs[i].view.clone()) }
+    }
+    hidden.memories = if mem_total > focus_memories.len() { mem_total - focus_memories.len() } else { 0u64 }
+
+    // OpenCode open todos.
+    let taccs: Vec<TdAcc> = []
+    for t in oc.todos {
+        if !has_key(keys, t.project) { continue }
+        let sc: i64 = if has_query { score_fields(t.text, t.session_title, t.priority, terms) } else { 0i64 }
+        if has_query && sc == 0i64 { continue }
+        taccs.push(TdAcc {
+            score: sc,
+            ms: t.updated_ms,
+            view: hemogram.model.FocusTask {
+                project: t.project.clone(),
+                source: "opencode",
+                text: hemogram.util.one_line(t.text),
+                context: hemogram.util.one_line(t.session_title),
+                date: hemogram.util.local_date(t.updated_ms),
+                tags: t.priority.clone(),
+            },
+        })
+    }
+    taccs.sort_by { (a: TdAcc, b: TdAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else { b.ms.cmp(a.ms) }
+        o
+    }
+    let focus_todos: Vec<hemogram.model.FocusTask> = []
+    for i in 0..std.num.min(taccs.len(), cap) { focus_todos.push(taccs[i].view.clone()) }
+    hidden.todos = taccs.len() - focus_todos.len()
+
+    // Obsidian notes and open tasks, associated to projects through config rules.
+    let naccs: Vec<NAcc> = []
+    let seen_notes: Vec<str> = []
+    for p in resume.projects {
+        for n in vd.notes {
+            if n.daily { continue }
+            if !hemogram.config.note_matches(cfg, p.project, n.rel, n.title) { continue }
+            let dup: bool = false
+            for s in seen_notes { if s == n.rel { dup = true } }
+            if dup { continue }
+            seen_notes.push(n.rel.clone())
+            let sc: i64 = if has_query { score_fields(n.title, n.rel, n.date, terms) + score_text(p.project, terms) } else { 0i64 }
+            if has_query && sc == 0i64 { continue }
+            naccs.push(NAcc {
+                score: sc,
+                ms: n.mtime_ms,
+                view: hemogram.model.FocusNote { project: p.project.clone(), note: n.rel.clone(), title: n.title.clone(), date: n.date.clone(), open_tasks: n.open_tasks },
+            })
+        }
+    }
+    naccs.sort_by { (a: NAcc, b: NAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else { b.ms.cmp(a.ms) }
+        o
+    }
+    let focus_notes: Vec<hemogram.model.FocusNote> = []
+    for i in 0..std.num.min(naccs.len(), cap) { focus_notes.push(naccs[i].view.clone()) }
+    hidden.notes = naccs.len() - focus_notes.len()
+
+    let tkaccs: Vec<TkAcc> = []
+    let seen_tasks: Vec<str> = []
+    for p in resume.projects {
+        for t in vd.tasks {
+            let title: str = hemogram.vault.note_title(t.note)
+            if !hemogram.config.note_matches(cfg, p.project, t.note, title) { continue }
+            let key: str = "${t.note}|${t.text}"
+            let dup: bool = false
+            for s in seen_tasks { if s == key { dup = true } }
+            if dup { continue }
+            seen_tasks.push(key)
+            let sc: i64 = if has_query { score_fields(t.text, t.tags, title, terms) + score_text(p.project, terms) } else { if t.date.is_empty() { 0i64 } else { 1i64 } }
+            if has_query && sc == 0i64 { continue }
+            tkaccs.push(TkAcc {
+                score: sc,
+                date: t.date.clone(),
+                view: hemogram.model.FocusTask {
+                    project: p.project.clone(),
+                    source: "vault",
+                    text: t.text.clone(),
+                    context: t.note.clone(),
+                    date: t.date.clone(),
+                    tags: t.tags.clone(),
+                },
+            })
+        }
+    }
+    tkaccs.sort_by { (a: TkAcc, b: TkAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else { b.date.cmp(a.date) }
+        o
+    }
+    let focus_tasks: Vec<hemogram.model.FocusTask> = []
+    for i in 0..std.num.min(tkaccs.len(), cap) { focus_tasks.push(tkaccs[i].view.clone()) }
+    hidden.tasks = tkaccs.len() - focus_tasks.len()
+
+    // Recent non-child, non-automation sessions.
+    let saccs: Vec<SAcc> = []
+    for s in oc.sessions {
+        if s.is_child || s.automated { continue }
+        if !has_key(keys, s.project) { continue }
+        let sc: i64 = if has_query { score_fields(s.title, "${s.agent} ${s.task}", s.project, terms) } else { 0i64 }
+        if has_query && sc == 0i64 { continue }
+        saccs.push(SAcc {
+            score: sc,
+            ms: s.updated_ms,
+            view: hemogram.model.FocusSession {
+                project: s.project.clone(),
+                id: s.id.clone(),
+                title: s.title.clone(),
+                agent: s.agent.clone(),
+                model: s.model.clone(),
+                updated: hemogram.util.local_stamp(s.updated_ms),
+                worktree: if s.task.is_empty() { "main" } else { s.task.clone() },
+                cost_usd: hemogram.core.cents(s.cost).to_f64() / 100.0,
+            },
+        })
+    }
+    saccs.sort_by { (a: SAcc, b: SAcc) -> Ordering =>
+        let o: Ordering = if a.score != b.score { b.score.cmp(a.score) } else { b.ms.cmp(a.ms) }
+        o
+    }
+    let focus_sessions: Vec<hemogram.model.FocusSession> = []
+    for i in 0..std.num.min(saccs.len(), cap) { focus_sessions.push(saccs[i].view.clone()) }
+    hidden.sessions = saccs.len() - focus_sessions.len()
+
+    let doc_project: str = if project.is_empty() { "" } else { project.clone() }
+    hemogram.model.FocusDoc {
+        generated_at: ctx.generated_at.clone(),
+        project: doc_project,
+        query: query.clone(),
+        sources,
+        claims: focus_claims,
+        worktrees: focus_wts,
+        memories: focus_memories,
+        todos: focus_todos,
+        tasks: focus_tasks,
+        sessions: focus_sessions,
+        notes: focus_notes,
+        hidden,
+    }
+}
+
+test "snippet centers content around the first query term" {
+    let body: str = "First line about weather.\nSecond line mentions authentication tokens\nand more text here."
+    let s: str = snippet(body, "authentication", 70u64)
+    assert s.contains("authentication")
+    assert !s.contains("\n")
+}
+
+test "focus ranks query hits, hides noise and counts omissions" {
+    provide { std.sys.Clock.Fixed } {
+        let now_ms: i64 = 1798027200000i64
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now_ms, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "apps", 3u64)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "s1", title: "Auth token work", agent: "thor", model: "m", base: "/home/u/dev/apps", directory: "/home/u/dev/apps", task: "", project: "apps", cost: 1.5, tokens_in: 1u64, tokens_out: 1u64, created_ms: now_ms, updated_ms: now_ms, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "s2", title: "Unrelated", agent: "thor", model: "m", base: "/home/u/dev/apps", directory: "/home/u/dev/apps", task: "", project: "apps", cost: 0.0, tokens_in: 1u64, tokens_out: 1u64, created_ms: now_ms, updated_ms: now_ms - 1000i64, is_child: false, automated: false },
+            ],
+            todos: [
+                hemogram.opencode.OcTodo { text: "Fix auth token regression", priority: "high", project: "apps", session_id: "s1", session_title: "Auth token work", updated_ms: now_ms },
+                hemogram.opencode.OcTodo { text: "Clean docs", priority: "low", project: "apps", session_id: "s2", session_title: "Unrelated", updated_ms: now_ms },
+            ],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 2u64, memories: [], sessions: [], due: 0u64 }
+        let search: hemogram.engram.EngSearch = hemogram.engram.EngSearch {
+            ok: true, error: "",
+            hits: [
+                hemogram.engram.EngHit { id: 7, project: "apps", kind: "decision", title: "Auth token rotation", topic_key: "auth", updated: "2026-12-23 14:00:00", review_after: "", due: false, content: "Rotate auth tokens after login." },
+                hemogram.engram.EngHit { id: 8, project: "apps", kind: "decision", title: "Auth duplicate", topic_key: "auth", updated: "2026-12-22 14:00:00", review_after: "", due: false, content: "Old duplicate." },
+            ],
+        }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
+            ok: true, error: "",
+            notes: [hemogram.vault.Note { rel: "apps/auth.md", title: "Auth notes", date: "2026-12-23", daily: false, open_tasks: 1u64, mtime_ms: now_ms }],
+            tasks: [
+                hemogram.vault.VTask { text: "Rotate auth token secret", note: "apps/auth.md", date: "2026-12-23", tags: "#auth" },
+                hemogram.vault.VTask { text: "Unrelated chore", note: "apps/auth.md", date: "2026-12-23", tags: "" },
+            ],
+        }
+        let resume: hemogram.model.ResumeDoc = hemogram.model.ResumeDoc {
+            generated_at: "2026-12-23 15:00",
+            today: "2026-12-23",
+            sources: [hemogram.model.SourceView { name: "opencode", ok: true, detail: "ok" }],
+            daily: hemogram.model.DailyView { date: "2026-12-23", note: "Daily Notes/2026-12-23.md", open: 0u64, tasks: [] },
+            projects: [hemogram.model.ProjectResume {
+                project: "apps", base: "/home/u/dev/apps", worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
+            }],
+        }
+        let radar: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
+            generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64,
+            worktrees: [
+                hemogram.radar.WorktreeView { project: "apps", task: "auth-fix", branch: "feat/auth", path: "/w/a", runtime: "opencode", exists: true, active: true, stale: false, last_active: "2026-12-23 15:00", last_active_ms: now_ms, agent: "thor", dirty: 1u64, staged: 0u64, unstaged: 1u64, untracked: 0u64, conflicts: 0u64, files: ["auth.rs"], git_error: "", claim_agent: "thor", claim_note: "", claim_until: "2026-12-23 17:00", claim_expires_ms: now_ms + 7_200_000i64 },
+                hemogram.radar.WorktreeView { project: "apps", task: "other", branch: "feat/other", path: "/w/b", runtime: "opencode", exists: true, active: false, stale: false, last_active: "2026-12-20 15:00", last_active_ms: now_ms - 3i64 * 86_400_000i64, agent: "thor", dirty: 0u64, staged: 0u64, unstaged: 0u64, untracked: 0u64, conflicts: 0u64, files: [], git_error: "", claim_agent: "", claim_note: "", claim_until: "", claim_expires_ms: 0i64 },
+            ],
+            findings: [], claims: [],
+            active: 1u64, dirty: 1u64, stale: 0u64,
+        }
+        let claims: Vec<hemogram.claims.ClaimView> = [hemogram.claims.ClaimView { project: "apps", task: "auth-fix", issue_key: "auth", agent: "thor", note: "auth token", created: "2026-12-23 15:00", expires: "2026-12-23 17:00", created_ms: now_ms, expires_ms: now_ms + 7_200_000i64, remaining_minutes: 120i64 }]
+        let doc: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, claims, cfg, ctx, "auth token", "apps", 1u64)
+        assert doc.memories.len() == 1u64
+        assert doc.memories[0].id == 7i64
+        assert doc.memories[0].snippet.contains("auth")
+        assert doc.hidden.memories == 1u64
+        assert doc.todos.len() == 1u64
+        assert doc.todos[0].text.contains("auth")
+        assert doc.tasks.len() == 1u64
+        assert doc.tasks[0].text.contains("auth")
+        assert doc.worktrees.len() == 1u64
+        assert doc.worktrees[0].task == "auth-fix"
+        assert doc.sessions.len() == 1u64
+        assert doc.sessions[0].id == "s1"
+        assert doc.notes.len() == 1u64
+        let json: str = std.json.encode(doc)
+        assert json.contains("\"memories\":[{")
+        assert json.contains("\"hidden\":{")
+    }
+}
