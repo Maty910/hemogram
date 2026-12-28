@@ -18,7 +18,8 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 
 ## Invariants
 
-- **Read-only.** Never write to `opencode.db`, `engram.db` or the vault. Only `bsqlite.Database.open`.
+- **Read-only.** Never write to `opencode.db`, `engram.db`, the vault or any git repository
+  (radar uses `pkg/git` readers only). Only `bsqlite.Database.open`.
 - **Never select credential tables** (`account`, `credential`, `env_secret`) or engine internals.
 - **Missing source is data, not a crash.** Adapters return `ok: false` + `error`, and other sources
   keep rendering.
@@ -32,7 +33,9 @@ two parameters need explicit types: `{ (a: T, b: T) -> Ordering => ... }`.
 → `core.blood` (view builders) → `model.blood` (`@derive(std.Json)` views) → `render.blood` (text, takes a
 `style.Style`) and `mcp.blood` (JSON-RPC/stdio). `style.blood` holds the ANSI palette and
 `resolve` (`--color`, TTY, `NO_COLOR`, `TERM=dumb`); JSON, JSONL, MCP and `brief` are always
-plain. `main.blood` parses flags and dispatches.
+plain. `radar.blood` is the read-only worktree radar (`hemogram worktrees`): it merges OpenCode
+and Engram worktree candidates and reads branch + dirty status with Blood's pure `pkg/git`
+library (no git binary, no index writes). `main.blood` parses flags and dispatches.
 
 ## Known limits
 

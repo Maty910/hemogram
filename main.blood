@@ -14,6 +14,9 @@ usage:
       Cost, tokens and runs per project, agent and model (default: 30 days, 0 = all).
   hemogram tasks [--project P] [--since N] [--json | --jsonl]
       Open checkboxes from the Obsidian vault (N = notes from the last N days).
+  hemogram worktrees [--project P] [--json | --jsonl]
+      Worktree radar: branch and dirty status per worktree (pure Blood git reader) and
+      collision findings (shared dirty paths, duplicate task keys, stale dirty worktrees).
   hemogram health [--json]
       Source status, database sizes and warnings.
   hemogram mcp
@@ -46,7 +49,7 @@ const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; 
 # heimdall = "review"
 
 # Match Obsidian notes to a project by folder prefix or keyword (path or title, case-insensitive).
-# [projects.web_app]
+# [projects.apps]
 # folders = ["apps/**"]
 # keywords = ["DEV-"]
 "#
@@ -230,6 +233,8 @@ pub fn main() -> u8 {
 
         let defaults: Opts = if cmd == "usage" {
             Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
+        } else if cmd == "worktrees" {
+            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto" }
         } else {
             Opts.default()
         }
@@ -324,6 +329,31 @@ pub fn main() -> u8 {
                 return 0u8
             }
             write_out(hemogram.render.render_tasks(doc, hemogram.style.resolve(o.color.clone())))
+            return 0u8
+        }
+
+        if cmd == "worktrees" {
+            let cfg: hemogram.config.Config = hemogram.config.load_config()
+            let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
+            let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+            if !oc.ok {
+                write_err("hemogram: opencode is unavailable: ${oc.error}")
+                return 1u8
+            }
+            let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+            let doc: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx)
+            if o.jsonl {
+                for w in doc.worktrees {
+                    write_json(std.json.encode<hemogram.radar.WorktreeView>(w))
+                }
+                return 0u8
+            }
+            if o.json {
+                write_json(std.json.encode<hemogram.radar.RadarDoc>(doc))
+                return 0u8
+            }
+            let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
+            write_out(hemogram.render.render_worktrees(doc, style, ctx.now_ms, o.limit))
             return 0u8
         }
 

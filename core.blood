@@ -670,8 +670,8 @@ test "build_usage aggregates cost by project, agent and model" {
         let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
             ok: true, error: "", schema: "session_v2",
             sessions: [
-                hemogram.opencode.OcSession { id: "a", title: "One", agent: "odin", model: "m1", base: "/r/WEB_APP", directory: "/r/WEB_APP", task: "", project: "web_app", cost: 1.25, tokens_in: 10, tokens_out: 5, created_ms: 0, updated_ms: 1000, is_child: false, automated: false },
-                hemogram.opencode.OcSession { id: "b", title: "Two", agent: "thor", model: "m2", base: "/r/WEB_APP", directory: "/r/WEB_APP/.claude/worktrees/dev-1", task: "dev-1", project: "web_app", cost: 0.75, tokens_in: 20, tokens_out: 7, created_ms: 0, updated_ms: 2000, is_child: true, automated: false },
+                hemogram.opencode.OcSession { id: "a", title: "One", agent: "odin", model: "m1", base: "/r/APPS", directory: "/r/APPS", task: "", project: "apps", cost: 1.25, tokens_in: 10, tokens_out: 5, created_ms: 0, updated_ms: 1000, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "Two", agent: "thor", model: "m2", base: "/r/APPS", directory: "/r/APPS/.claude/worktrees/dev-1", task: "dev-1", project: "apps", cost: 0.75, tokens_in: 20, tokens_out: 7, created_ms: 0, updated_ms: 2000, is_child: true, automated: false },
                 hemogram.opencode.OcSession { id: "c", title: "Old", agent: "odin", model: "m1", base: "/r/finance", directory: "/r/finance", task: "", project: "finance", cost: 9.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: -100_000_000i64, is_child: false, automated: false },
             ],
             todos: [],
@@ -682,7 +682,7 @@ test "build_usage aggregates cost by project, agent and model" {
         assert doc.sessions == 1
         assert doc.total_cost_usd == 2.0
         assert doc.projects.len() == 1
-        assert doc.projects[0].project == "web_app"
+        assert doc.projects[0].project == "apps"
         assert doc.projects[0].runs == 2
         assert doc.projects[0].input == 30
         assert doc.agents.len() == 2
@@ -696,18 +696,18 @@ test "build_resume groups worktrees, memories and vault tasks" {
         let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
             ok: true, error: "", schema: "session_v2",
             sessions: [
-                hemogram.opencode.OcSession { id: "a", title: "Main task", agent: "odin", model: "m1", base: "/r/WEB_APP", directory: "/r/WEB_APP", task: "", project: "web_app", cost: 1.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798012800000i64, is_child: false, automated: false },
-                hemogram.opencode.OcSession { id: "b", title: "Fix pagination", agent: "thor", model: "m2", base: "/r/WEB_APP", directory: "/r/WEB_APP/.claude/worktrees/task-142", task: "task-142", project: "web_app", cost: 2.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798023600000i64, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "a", title: "Main task", agent: "odin", model: "m1", base: "/r/APPS", directory: "/r/APPS", task: "", project: "apps", cost: 1.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798012800000i64, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "Fix pagination", agent: "thor", model: "m2", base: "/r/APPS", directory: "/r/APPS/.claude/worktrees/task-142", task: "task-142", project: "apps", cost: 2.0, tokens_in: 1, tokens_out: 1, created_ms: 0, updated_ms: 1798023600000i64, is_child: false, automated: false },
             ],
-            todos: [hemogram.opencode.OcTodo { text: "Ship it", priority: "high", project: "web_app", session_id: "b", session_title: "Fix pagination", updated_ms: 1798023600000i64 }],
+            todos: [hemogram.opencode.OcTodo { text: "Ship it", priority: "high", project: "apps", session_id: "b", session_title: "Fix pagination", updated_ms: 1798023600000i64 }],
         }
         let en: hemogram.engram.EngData = hemogram.engram.EngData {
             ok: true, error: "", observations: 5, due: 1,
             memories: [
-                hemogram.engram.EngObs { id: 1, project: "web_app", kind: "decision", title: "Socket resubscribe", topic_key: "ws/retry", updated: "2026-12-23 10:00:00", review_after: "2026-12-01 00:00:00", due: true },
+                hemogram.engram.EngObs { id: 1, project: "apps", kind: "decision", title: "Socket resubscribe", topic_key: "ws/retry", updated: "2026-12-23 10:00:00", review_after: "2026-12-01 00:00:00", due: true },
             ],
             sessions: [
-                hemogram.engram.EngSession { project: "web_app", directory: "/r/WEB_APP/.claude/worktrees/dev-999", started: "2026-12-23 09:00:00.123" },
+                hemogram.engram.EngSession { project: "apps", directory: "/r/APPS/.claude/worktrees/dev-999", started: "2026-12-23 09:00:00.123" },
             ],
         }
         let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
@@ -722,13 +722,13 @@ test "build_resume groups worktrees, memories and vault tasks" {
             ],
         }
         let cfg0: hemogram.config.Config = hemogram.config.default_config("/home/u")
-        let cfg: hemogram.config.Config = hemogram.config.apply_toml(move cfg0, "[projects.web_app]\nfolders = [\"apps/**\"]\nkeywords = [\"DEV-\"]\n")
+        let cfg: hemogram.config.Config = hemogram.config.apply_toml(move cfg0, "[projects.apps]\nfolders = [\"apps/**\"]\nkeywords = [\"DEV-\"]\n")
         let doc: hemogram.model.ResumeDoc = build_resume(oc, en, vd, cfg, test_ctx(1798027200000i64))
         assert doc.sources.len() == 3
         assert doc.daily.open == 1
         assert doc.projects.len() == 1
         let p: hemogram.model.ProjectResume = doc.projects[0].clone()
-        assert p.project == "web_app"
+        assert p.project == "apps"
         assert p.worktrees.len() == 3
         assert p.worktrees[0].task == "task-142"
         assert p.worktrees[0].cost_usd == 2.0

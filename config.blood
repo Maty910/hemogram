@@ -15,6 +15,8 @@ pub struct Config {
     pub engram_db: str,
     pub vault: str,
     pub daily_folder: str,
+    pub active_minutes: i64,
+    pub stale_days: i64,
     pub roles: Vec<(str, str)>,
     pub rules: Vec<ProjectRule>,
 }
@@ -27,6 +29,8 @@ pub fn default_config(home: str) -> Config {
         engram_db: "${home}/.engram/engram.db",
         vault: "",
         daily_folder: "Daily Notes",
+        active_minutes: 120i64,
+        stale_days: 14i64,
         roles: [],
         rules: [],
     }
@@ -102,6 +106,8 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
     if doc.get_str("engram_db") is .Some(v) { cfg.engram_db = resolve_path(home, v) }
     if doc.get_str("vault") is .Some(v) { cfg.vault = resolve_path(home, v) }
     if doc.get_str("daily_folder") is .Some(v) { cfg.daily_folder = v.clone() }
+    if doc.get_int("active_minutes") is .Some(v) && v > 0i64 { cfg.active_minutes = v }
+    if doc.get_int("stale_days") is .Some(v) && v > 0i64 { cfg.stale_days = v }
 
     match doc.get_table("roles") {
         .Some(toml.Value.Table { entries }) => {
@@ -197,26 +203,31 @@ test "toml config fills roles, rules and paths" {
 opencode_db = "~/oc.db"
 vault = "$HOME/vault"
 
+active_minutes = 90
+stale_days = 10
+
 [roles]
 thor = "build"
 heimdall = "review"
 
-[projects.web_app]
+[projects.apps]
 folders = ["apps/**"]
-keywords = ["DEV-", "web app"]
+keywords = ["DEV-", "Reports"]
 "#
     let cfg: Config = apply_toml(move default_config(home), text)
     assert cfg.opencode_db == "/home/u/oc.db"
     assert cfg.vault == "/home/u/vault"
+    assert cfg.active_minutes == 90
+    assert cfg.stale_days == 10
     assert cfg.role_of("Thor") == "build"
     assert cfg.role_of("unknown") == ""
     assert cfg.rules.len() == 1
-    assert cfg.rules[0].name == "web_app"
+    assert cfg.rules[0].name == "apps"
     assert cfg.rules[0].folders[0] == "apps/**"
-    assert note_matches(cfg, "web_app", "apps/meeting-notes/x.md", "x")
-    assert note_matches(cfg, "web_app", "notes/dev-342.md", "DEV-342 fix")
-    assert !note_matches(cfg, "web_app", "Busqueda/dev-remoto.md", "dev-remoto")
-    assert !note_matches(cfg, "web_app", "archive/other.md", "post")
+    assert note_matches(cfg, "apps", "apps/meeting-notes/x.md", "x")
+    assert note_matches(cfg, "apps", "notes/dev-342.md", "DEV-342 fix")
+    assert !note_matches(cfg, "apps", "Busqueda/dev-remoto.md", "dev-remoto")
+    assert !note_matches(cfg, "apps", "archive/other.md", "post")
     assert note_matches(cfg, "finance", "finance/plan.md", "plan")
     assert !note_matches(cfg, "finance", "legacy/home.md", "legacy")
 }
