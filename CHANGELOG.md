@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — 2026-12-28
+
+- **Toolchain**: moved to Blood **0.0.25** (`blood update`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.25`).
+- Compatibility with the stricter 0.0.25 ownership checks: own decoded MCP tool arguments before borrowing them (`mcp.blood`) and bind the selected project before cloning its name in the TUI draw path (`tui_screen.blood`). No behavior change; 38 tests pass.
+
 ## 0.4.0 — 2026-12-28
 
 - **Terminal UI**: `hemogram tui`, built on Blood's `pkg/tui` (retained-frame, whole-cell layout; the `tui` package plus its `terminal` dependency are declared with their grants in `package.blood`). It requires an interactive terminal and exits with code 2 with a hint otherwise.
