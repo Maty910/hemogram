@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/maty910/hemogram.svg)](https://bloodpkg.org/pkg/maty910/hemogram/)
+
 <p align="center">
   <img src="assets/banner.svg" alt="Hemogram: read-only context for OpenCode, Engram and Obsidian, written in Blood" width="100%">
 </p>
