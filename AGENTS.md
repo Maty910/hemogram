@@ -1,6 +1,6 @@
 # Hemogram — agent notes
 
-Hemogram is a Blood package (0.0.25, early pre-alpha) that reads OpenCode, Engram and an Obsidian
+Hemogram is a Blood package (0.0.28, early pre-alpha) that reads OpenCode, Engram and an Obsidian
 vault read-only and exposes the result as a CLI and an MCP stdio server.
 
 ## Commands
