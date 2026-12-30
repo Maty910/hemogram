@@ -42,8 +42,8 @@ and Engram worktree candidates and reads branch + dirty status with Blood's pure
 library (no git binary, no index writes). `claims.blood` stores short-lived leases in
 `<state_dir>/claims.json` (issue-key matching, conflict/force, atomic save); `radar.blood` shows
 claims and `mcp.blood` exposes `hemogram_claims`, `hemogram_claim` and `hemogram_release`.
-`tui_screen.blood` is `hemogram tui` on `pkg/tui` (dep declared in `package.blood`, needs the
-`terminal` grants): project sidebar + detail, radar view and focus view, redrawn from the same
+`tui_screen.blood` is `hemogram tui` on `pkg/tui`, with `terminal` and `ui.tokens` as direct
+deps (declared in `package.blood`): project sidebar + detail, radar view and focus view, redrawn from the same
 documents; its keys/drawing are tested headlessly with `tui.TestApp`. `main.blood` parses flags and
 dispatches. `focus --brief` is the plain-Markdown session-start context pack; MCP exposes
 `hemogram_focus` alongside the resume/tasks/worktrees/claims/health tools. `progress.blood` is the
