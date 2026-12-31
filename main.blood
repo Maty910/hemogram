@@ -36,8 +36,10 @@ usage:
       view with claims. Needs a TTY; keys: j/k, PgUp/PgDn, home/end, tab, r, q.
   hemogram mcp
       Start the MCP server on stdio (newline-delimited JSON-RPC 2.0).
-  hemogram init
-      Write an example config to ~/.config/hemogram/config.toml.
+  hemogram init [--yes] [--opencode-db PATH] [--engram-db PATH] [--vault PATH] [--state-dir PATH]
+      Write ~/.config/hemogram/config.toml. Interactive setup wizard on a terminal; writes an
+      example config (or one built from the value flags) without prompting otherwise.
+      --yes forces the non-interactive path even on a terminal.
 
 output:
   --color auto|always|never   ANSI color for resume, usage, tasks and health
@@ -89,10 +91,15 @@ struct Opts {
     force: bool,
     query: str,
     brief: bool,
+    yes: bool,
+    opencode_db: str,
+    engram_db: str,
+    vault_path: str,
+    state_dir_path: str,
 }
 
 fn Opts.default() -> Opts {
-    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: false, opencode_db: "", engram_db: "", vault_path: "", state_dir_path: "" }
 }
 
 priv fn valid_color(mode: str) -> bool {
@@ -275,6 +282,55 @@ fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
             i += 1
             continue
         }
+        if w == "--yes" {
+            o.yes = true
+            i += 1
+            continue
+        }
+        if w == "--opencode-db" {
+            if i + 1 >= words.len() { return .Err("--opencode-db needs a value") }
+            o.opencode_db = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--opencode-db=") {
+            o.opencode_db = w[14..].clone()
+            i += 1
+            continue
+        }
+        if w == "--engram-db" {
+            if i + 1 >= words.len() { return .Err("--engram-db needs a value") }
+            o.engram_db = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--engram-db=") {
+            o.engram_db = w[12..].clone()
+            i += 1
+            continue
+        }
+        if w == "--vault" {
+            if i + 1 >= words.len() { return .Err("--vault needs a value") }
+            o.vault_path = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--vault=") {
+            o.vault_path = w[8..].clone()
+            i += 1
+            continue
+        }
+        if w == "--state-dir" {
+            if i + 1 >= words.len() { return .Err("--state-dir needs a value") }
+            o.state_dir_path = words[i + 1].clone()
+            i += 2
+            continue
+        }
+        if w.starts_with("--state-dir=") {
+            o.state_dir_path = w[12..].clone()
+            i += 1
+            continue
+        }
         if !w.starts_with("-") {
             let c0: str = words[0].clone()
             if (c0 == "claim" || c0 == "release") && o.task.is_empty() {
@@ -354,6 +410,12 @@ test "parse_opts reads values and rejects unknown flags" {
     assert fo.project == "apps"
     assert fo.limit == 4
     assert fo.brief
+    let io: Opts = match parse_opts(["init", "--yes", "--opencode-db=/tmp/oc.db", "--engram-db", "/tmp/en.db", "--vault=/tmp/vault", "--state-dir", "/tmp/state"], move Opts.default()) { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert io.yes
+    assert io.opencode_db == "/tmp/oc.db"
+    assert io.engram_db == "/tmp/en.db"
+    assert io.vault_path == "/tmp/vault"
+    assert io.state_dir_path == "/tmp/state"
 }
 
 pub fn main() -> u8 {
@@ -373,7 +435,16 @@ pub fn main() -> u8 {
             return 0u8
         }
         if cmd == "init" {
-            return cmd_init()
+            let parsed: Result<Opts, str> = parse_opts(words, move Opts.default())
+            let o: Opts = match parsed {
+                .Ok(v) => v,
+                .Err(msg) => {
+                    write_err("hemogram: ${msg}")
+                    write_err("try: hemogram --help")
+                    return 2u8
+                },
+            }
+            return cmd_init(o)
         }
         if cmd == "mcp" {
             return hemogram.mcp.serve(VERSION)
@@ -386,11 +457,11 @@ pub fn main() -> u8 {
         }
 
         let defaults: Opts = if cmd == "usage" {
-            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: false, opencode_db: "", engram_db: "", vault_path: "", state_dir_path: "" }
         } else if cmd == "worktrees" {
-            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: false, opencode_db: "", engram_db: "", vault_path: "", state_dir_path: "" }
         } else if cmd == "focus" {
-            Opts { project: "", limit: 5, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 5, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: false, opencode_db: "", engram_db: "", vault_path: "", state_dir_path: "" }
         } else {
             Opts.default()
         }
@@ -696,18 +767,49 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn cmd_init() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+const MCP_SNIPPET: str = r#"{
+  "mcp": {
+    "servers": {
+      "hemogram": {
+        "type": "local",
+        "command": ["hemogram", "mcp"],
+        "enabled": true
+      }
+    }
+  }
+}
+"#
+
+priv fn cmd_init(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let home: str = std.sys.home_dir() ?? "/"
-    let dir: str = "${home}/.config/hemogram"
-    let path: str = "${dir}/config.toml"
+    let cfg: hemogram.config.Config = hemogram.config.default_config(home)
+    let path: str = cfg.config_path.clone()
+    let interactive: bool = !o.yes && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if !interactive {
+        return cmd_init_noninteractive(move cfg, path, o)
+    }
+    cmd_init_interactive(move cfg, path, o)
+}
+
+/// Non-interactive `init`: writes `CONFIG_EXAMPLE` when no value flags were given (byte-identical
+/// to every release before the setup wizard), or a config built from the given flags otherwise.
+/// Never overwrites an existing config — there is no way to confirm that without a terminal.
+priv fn cmd_init_noninteractive(move cfg: hemogram.config.Config, path: str, o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     if exists {
         json_line("config already exists: ${path}")
         return 0u8
     }
+    let dir: str = "${cfg.home}/.config/hemogram"
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    let has_flags: bool = !o.opencode_db.is_empty() || !o.engram_db.is_empty() || !o.vault_path.is_empty() || !o.state_dir_path.is_empty()
+    let content: str = if has_flags {
+        hemogram.wizard.apply_overrides(cfg, o.opencode_db, o.engram_db, o.vault_path, o.state_dir_path).to_toml()
+    } else {
+        CONFIG_EXAMPLE.clone()
+    }
     let ok: bool = try {
-        let _ = std.sys.write_text(path, CONFIG_EXAMPLE)?
+        let _ = std.sys.write_text(path, content)?
         true
     } catch { std.sys.IoError { .. } => false }
     if !ok {
@@ -717,4 +819,269 @@ priv fn cmd_init() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     json_line("wrote ${path}")
     json_line("edit it to map agents to roles and notes to projects, then run: hemogram health")
     0u8
+}
+
+struct LineReader {
+    buf: str,
+    eof: bool,
+}
+
+priv fn LineReader.new() -> LineReader {
+    LineReader { buf: "", eof: false }
+}
+
+/// Reads one line from stdin (without its trailing `\r\n`/`\n`), buffering partial reads.
+/// `.None` only at end of input with nothing left to return.
+priv fn LineReader.next_line(mut r: LineReader) -> Option<str> needs { std.sys.Stdio } {
+    while true {
+        let at: Option<u64> = (try std.text.find(r.buf, "\n")).ok()
+        if at is .Some(i) {
+            let line: str = r.buf[0..i].clone()
+            r.buf = r.buf[i + 1..].clone()
+            return .Some(strip_cr(line))
+        }
+        if r.eof {
+            if r.buf.is_empty() { return .None }
+            let line: str = r.buf.clone()
+            r.buf = ""
+            return .Some(strip_cr(line))
+        }
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = try { std.sys.Stdio.read_in(mut bytes)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 {
+            r.eof = true
+            continue
+        }
+        let s: str = try { std.bytes.Bytes.into_str(move bytes)? } catch { std.Malformed { .. } => "" }
+        r.buf.push(s)
+    }
+    .None
+}
+
+priv fn strip_cr(s: str) -> str {
+    if s.ends_with("\r") { s[0..s.len() - 1].clone() } else { s.clone() }
+}
+
+/// Turns one raw line into a wizard `Answer`: `abort` cancels, a blank line skips, and `y`/`n`
+/// (or `yes`/`no`) confirm on the two yes/no steps.
+priv fn interpret_line(step: hemogram.wizard.Step, raw: str) -> hemogram.wizard.Answer {
+    let t: str = std.text.trim(raw)
+    if hemogram.util.lower(t) == "abort" { return hemogram.wizard.Answer.Abort }
+    if t.is_empty() { return hemogram.wizard.Answer.Skip }
+    if step is hemogram.wizard.Step.Overwrite || step is hemogram.wizard.Step.Preview {
+        let low: str = hemogram.util.lower(t)
+        if low == "y" || low == "yes" { return hemogram.wizard.Answer.Confirm { yes: true } }
+        if low == "n" || low == "no" { return hemogram.wizard.Answer.Confirm { yes: false } }
+        return hemogram.wizard.Answer.Value { text: t }
+    }
+    hemogram.wizard.Answer.Value { text: t }
+}
+
+priv fn prompt_for(state: hemogram.wizard.WizardState) -> str {
+    let lead: str = if !state.error.is_empty() { "! ${state.error}\n" } else { "" }
+    match state.step {
+        hemogram.wizard.Step.OpencodeDb => "${lead}OpenCode database [${state.opencode_db}]: ",
+        hemogram.wizard.Step.EngramDb => "${lead}Engram database [${state.engram_db}]: ",
+        hemogram.wizard.Step.Vault => "${lead}Obsidian vault, enter to skip [${state.vault}]: ",
+        hemogram.wizard.Step.StateDir => "${lead}State directory [${state.state_dir}]: ",
+        hemogram.wizard.Step.ProjectRule => "${lead}Initial project rule as name|folders|keywords, enter to skip: ",
+        hemogram.wizard.Step.Overwrite => "${lead}${state.config_path} already exists — back up and overwrite? [y/N]: ",
+        hemogram.wizard.Step.Preview => "${lead}\n${hemogram.wizard.render_preview(state)}\nWrite this config? [y/N]: ",
+        hemogram.wizard.Step.Done => "",
+        hemogram.wizard.Step.Cancelled => "",
+    }
+}
+
+priv fn candidate_mcp_paths(home: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.sys.Env.var("OPENCODE_CONFIG") is .Some(p) { out.push(p) }
+    out.push("${home}/.config/opencode/opencode.json")
+    out.push("${home}/.config/opencode/opencode.jsonc")
+    out
+}
+
+/// Read-only, best-effort check of whether an MCP `hemogram` server is already registered in
+/// any of the candidate OpenCode config files. A missing or unreadable file is not a failure.
+priv fn check_mcp_registration(home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for p in candidate_mcp_paths(home) {
+        let text: Option<str> = (try std.sys.Fs.read_text(p)).ok()
+        if text is .Some(t) {
+            if hemogram.wizard.parse_mcp_registration(t) { return true }
+        }
+    }
+    false
+}
+
+priv fn print_mcp_hint(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if check_mcp_registration(home) { return }
+    write_out("\nTo use hemogram as an MCP server, add this to your OpenCode config:\n")
+    write_out(MCP_SNIPPET)
+}
+
+/// Writes the confirmed config: backs up an existing file first (atomic backup, then atomic
+/// replace), prints the two post-write hints, and checks whether OpenCode already registers
+/// hemogram as an MCP server.
+priv fn finalize_write(state: hemogram.wizard.WizardState, path: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let content: str = hemogram.wizard.render_preview(state)
+    if state.config_exists {
+        let existing: str = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        let suffix: str = "${std.sys.Clock.now()}"
+        let backup: str = hemogram.wizard.backup_path(path, suffix)
+        let backed_up: bool = try {
+            std.sys.Fs.write_atomic(backup, std.bytes.of_str(existing))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !backed_up {
+            write_err("hemogram: cannot write backup ${backup}")
+            return 1u8
+        }
+        write_out("backed up ${path} to ${backup}\n")
+    }
+    let dir: str = "${state.home}/.config/hemogram"
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    let ok: bool = try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(content))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        write_err("hemogram: cannot write ${path}")
+        return 1u8
+    }
+    json_line("wrote ${path}")
+    print_mcp_hint(state.home)
+    0u8
+}
+
+/// Interactive `init`: a line-prompt wizard over `hemogram.wizard`'s pure state machine.
+priv fn cmd_init_interactive(move cfg: hemogram.config.Config, path: str, o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    let merged: hemogram.config.Config = hemogram.wizard.apply_overrides(cfg, o.opencode_db, o.engram_db, o.vault_path, o.state_dir_path)
+    let detection: hemogram.wizard.Detection = hemogram.wizard.detect(merged)
+    let state: hemogram.wizard.WizardState = hemogram.wizard.initial_state(merged, detection, exists)
+    let reader: LineReader = LineReader.new()
+    write_out("hemogram setup — press enter to accept [default], type 'abort' to cancel.\n")
+    while true {
+        if state.step is hemogram.wizard.Step.Done {
+            return finalize_write(state, path)
+        }
+        if state.step is hemogram.wizard.Step.Cancelled {
+            write_out("init cancelled — no changes were made\n")
+            return 0u8
+        }
+        write_out(prompt_for(state))
+        let line: Option<str> = reader.next_line()
+        let raw: str = line ?? "abort"
+        let answer: hemogram.wizard.Answer = interpret_line(state.step, raw)
+        state = hemogram.wizard.advance(move state, answer)
+    }
+    0u8
+}
+
+// ------------------------------------------------------------------ cmd_init tests
+
+priv fn test_home_env() -> std.sys.EnvMap {
+    (try std.sys.EnvMap.from([("HOME", "/home/u")])).ok() ?? std.sys.EnvMap.empty()
+}
+
+test "init on a non-tty writes the example config, byte-identical to every pre-wizard release" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("wrote /home/u/.config/hemogram/config.toml")
+        assert out.contains("edit it to map agents to roles and notes to projects, then run: hemogram health")
+        let written: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        assert written == CONFIG_EXAMPLE
+    }
+}
+
+test "init on a non-tty never overwrites an existing config" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        std.sys.Fs.make_dir_all("/home/u/.config/hemogram")?
+        std.sys.write_text("/home/u/.config/hemogram/config.toml", "vault = \"/kept\"\n")?
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("config already exists")
+        let still: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        assert still == "vault = \"/kept\"\n"
+    }
+}
+
+test "init --yes on a tty with value flags never enters the interactive branch" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let o: Opts = Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: true, opencode_db: "", engram_db: "", vault_path: "/home/u/Vault", state_dir_path: "" }
+        let code: u8 = cmd_init(o)
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("wrote /home/u/.config/hemogram/config.toml")
+        assert !out.contains("press enter to accept")
+        let written: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        let back: hemogram.config.Config = hemogram.config.apply_toml(move hemogram.config.default_config("/home/u"), written)
+        assert back.vault == "/home/u/Vault"
+    }
+}
+
+test "interactive init: skipping every step then confirming the preview writes the config" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("\n\n\n\n\ny\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("OpenCode database")
+        assert out.contains("Write this config?")
+        assert out.contains("wrote /home/u/.config/hemogram/config.toml")
+        let written: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        assert written.contains("opencode_db = ")
+    }
+}
+
+test "interactive init: aborting at the first prompt writes nothing" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("abort\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("cancelled")
+        let exists: bool = std.sys.Fs.exists("/home/u/.config/hemogram/config.toml")?
+        assert !exists
+    }
+}
+
+test "interactive init: declining to overwrite an existing config writes nothing" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Fs.make_dir_all("/home/u/.config/hemogram")?
+        std.sys.write_text("/home/u/.config/hemogram/config.toml", "vault = \"/kept\"\n")?
+        std.sys.Stdio.Capture.feed_text("\n\n\n\n\nn\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("already exists")
+        let still: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        assert still == "vault = \"/kept\"\n"
+    }
+}
+
+test "interactive init: confirming overwrite backs up then atomically replaces the config" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Fs.make_dir_all("/home/u/.config/hemogram")?
+        std.sys.write_text("/home/u/.config/hemogram/config.toml", "vault = \"/kept\"\n")?
+        std.sys.Stdio.Capture.feed_text("\n\n\n\n\ny\ny\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("backed up")
+        let backup: str = hemogram.wizard.backup_path("/home/u/.config/hemogram/config.toml", "0")
+        let backed_up_text: str = std.sys.Fs.read_text(backup)?
+        assert backed_up_text == "vault = \"/kept\"\n"
+        let written: str = std.sys.Fs.read_text("/home/u/.config/hemogram/config.toml")?
+        assert written != "vault = \"/kept\"\n"
+    }
 }
