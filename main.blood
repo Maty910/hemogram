@@ -795,7 +795,12 @@ priv fn cmd_init(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
 /// to every release before the setup wizard), or a config built from the given flags otherwise.
 /// Never overwrites an existing config — there is no way to confirm that without a terminal.
 priv fn cmd_init_noninteractive(move cfg: hemogram.config.Config, path: str, o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => {
+            write_err("hemogram: cannot check whether ${path} exists")
+            return 1u8
+        }
+    }
     if exists {
         json_line("config already exists: ${path}")
         return 0u8
@@ -822,29 +827,51 @@ priv fn cmd_init_noninteractive(move cfg: hemogram.config.Config, path: str, o: 
 }
 
 struct LineReader {
-    buf: str,
+    buf: Vec<u8>,
     eof: bool,
 }
 
 priv fn LineReader.new() -> LineReader {
-    LineReader { buf: "", eof: false }
+    LineReader { buf: [], eof: false }
+}
+
+/// Decodes one line's raw bytes as UTF-8. Non-UTF-8 input becomes an empty line rather than
+/// failing the wizard — the one place this module accepts malformed stdin bytes.
+priv fn decode_line_bytes(bytes: Vec<u8>) -> str {
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+}
+
+/// Pops one complete line (up to and not including `\n`) from the raw byte buffer, decoding
+/// only complete lines so a multibyte UTF-8 character split across two reads is never decoded
+/// before its continuation bytes arrive. `.None` when no `\n` is buffered yet.
+priv fn LineReader.pop_line(mut r: LineReader) -> Option<str> {
+    let nl: u64 = std.bytes.find_byte(r.buf, 0, r.buf.len(), 10u8)
+    if nl >= r.buf.len() { return .None }
+    let line_bytes: Vec<u8> = []
+    if nl > 0 { line_bytes.push_bytes(r.buf[0..nl]) }
+    let rest: Vec<u8> = []
+    if nl + 1 < r.buf.len() { rest.push_bytes(r.buf[nl + 1..r.buf.len()]) }
+    r.buf = rest
+    .Some(strip_cr(decode_line_bytes(line_bytes)))
+}
+
+/// Feeds one chunk of raw bytes read from stdin and pops at most one complete line. Pure —
+/// exercised directly in tests to prove multibyte characters split across chunks decode intact.
+priv fn LineReader.feed_chunk(mut r: LineReader, chunk: [u8]) -> Option<str> {
+    r.buf.push_bytes(chunk)
+    LineReader.pop_line(mut r)
 }
 
 /// Reads one line from stdin (without its trailing `\r\n`/`\n`), buffering partial reads.
 /// `.None` only at end of input with nothing left to return.
 priv fn LineReader.next_line(mut r: LineReader) -> Option<str> needs { std.sys.Stdio } {
     while true {
-        let at: Option<u64> = (try std.text.find(r.buf, "\n")).ok()
-        if at is .Some(i) {
-            let line: str = r.buf[0..i].clone()
-            r.buf = r.buf[i + 1..].clone()
-            return .Some(strip_cr(line))
-        }
+        let popped: Option<str> = LineReader.pop_line(mut r)
+        if popped is .Some(_) { return popped }
         if r.eof {
             if r.buf.is_empty() { return .None }
-            let line: str = r.buf.clone()
-            r.buf = ""
-            return .Some(strip_cr(line))
+            let rest_bytes: Vec<u8> = std.mem.take(mut r.buf)
+            return .Some(strip_cr(decode_line_bytes(rest_bytes)))
         }
         let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
         let n: u64 = try { std.sys.Stdio.read_in(mut bytes)? } catch { std.sys.IoError { .. } => 0 }
@@ -852,8 +879,7 @@ priv fn LineReader.next_line(mut r: LineReader) -> Option<str> needs { std.sys.S
             r.eof = true
             continue
         }
-        let s: str = try { std.bytes.Bytes.into_str(move bytes)? } catch { std.Malformed { .. } => "" }
-        r.buf.push(s)
+        r.buf.push_bytes(bytes.view_of())
     }
     .None
 }
@@ -924,11 +950,16 @@ priv fn print_mcp_hint(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
 priv fn finalize_write(state: hemogram.wizard.WizardState, path: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let content: str = hemogram.wizard.render_preview(state)
     if state.config_exists {
-        let existing: str = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        let existing: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { .. } => {
+                write_err("hemogram: cannot read ${path}")
+                return 1u8
+            }
+        }
         let suffix: str = "${std.sys.Clock.now()}"
         let backup: str = hemogram.wizard.backup_path(path, suffix)
         let backed_up: bool = try {
-            std.sys.Fs.write_atomic(backup, std.bytes.of_str(existing))?
+            std.sys.Fs.write_atomic(backup, existing)?
             true
         } catch { std.sys.IoError { .. } => false }
         if !backed_up {
@@ -954,7 +985,12 @@ priv fn finalize_write(state: hemogram.wizard.WizardState, path: str) -> u8 need
 
 /// Interactive `init`: a line-prompt wizard over `hemogram.wizard`'s pure state machine.
 priv fn cmd_init_interactive(move cfg: hemogram.config.Config, path: str, o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
-    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => {
+            write_err("hemogram: cannot check whether ${path} exists")
+            return 1u8
+        }
+    }
     let merged: hemogram.config.Config = hemogram.wizard.apply_overrides(cfg, o.opencode_db, o.engram_db, o.vault_path, o.state_dir_path)
     let detection: hemogram.wizard.Detection = hemogram.wizard.detect(merged)
     let state: hemogram.wizard.WizardState = hemogram.wizard.initial_state(merged, detection, exists)
@@ -1085,3 +1121,80 @@ test "interactive init: confirming overwrite backs up then atomically replaces t
         assert written != "vault = \"/kept\"\n"
     }
 }
+
+test "interactive init: genuine stdin EOF mid-wizard cancels without hanging or writing" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("\n\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("cancelled")
+        let exists: bool = std.sys.Fs.exists("/home/u/.config/hemogram/config.toml")?
+        assert !exists
+    }
+}
+
+test "interactive init: an unreadable existing config aborts with no backup and no overwrite" {
+    provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Fs.make_dir_all("/home/u/.config/hemogram/config.toml")?
+        std.sys.Stdio.Capture.feed_text("\n\n\n\n\ny\ny\n")
+        let code: u8 = cmd_init(Opts.default())
+        assert code == 1u8
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert err.contains("cannot read")
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert !out.contains("backed up")
+        assert !out.contains("wrote ")
+        let still_a_dir: bool = (try std.sys.Fs.list("/home/u/.config/hemogram/config.toml")).is_ok()
+        assert still_a_dir
+    }
+}
+
+priv fn too_long_segment() -> str {
+    let s: str = ""
+    for _ in 0..300u64 { s.push("a") }
+    s
+}
+
+test "LineReader decodes a multibyte character split across two reads" {
+    let reader: LineReader = LineReader.new()
+    let mid: Option<str> = reader.feed_chunk([0xC3u8])
+    assert mid is .None
+    let line: Option<str> = reader.feed_chunk([0xA9u8, 10u8])
+    assert line is .Some("é")
+}
+
+test "init on a non-tty aborts when exists() fails instead of writing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-red2")?
+        std.sys.Stdio.Capture.set_tty(false)
+        let bad: str = "${tmp.path()}/${too_long_segment()}/config.toml"
+        let cfg: hemogram.config.Config = hemogram.config.default_config(tmp.path())
+        cfg.config_path = bad.clone()
+        let code: u8 = cmd_init_noninteractive(move cfg, bad, Opts.default())
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        std.test.TempDir.close_quiet(move tmp)
+        assert code == 1u8
+        assert err.contains("cannot check whether")
+    }
+}
+
+test "interactive init aborts when exists() fails instead of treating it as missing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-red3")?
+        std.sys.Stdio.Capture.set_tty(true)
+        let bad: str = "${tmp.path()}/${too_long_segment()}/config.toml"
+        let cfg: hemogram.config.Config = hemogram.config.default_config(tmp.path())
+        cfg.config_path = bad.clone()
+        let code: u8 = cmd_init_interactive(move cfg, bad, Opts.default())
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        std.test.TempDir.close_quiet(move tmp)
+        assert code == 1u8
+        assert err.contains("cannot check whether")
+        assert !out.contains("press enter to accept")
+    }
+}
+
