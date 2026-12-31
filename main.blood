@@ -131,7 +131,8 @@ priv fn load_sources_with_progress(
     (oc, en, vd)
 }
 
-/// Scans worktree candidates one by one, updating the spinner with `n / total` progress.
+/// Scans worktree candidates concurrently, polling a completion channel so the live done/total
+/// bar reflects workers as they actually finish rather than a fixed per-candidate step.
 /// Candidates with a missing path or idle longer than `cfg.radar_prune_days` are pruned before
 /// the scan unless `all` is true.
 priv fn radar_with_spinner(
@@ -142,7 +143,7 @@ priv fn radar_with_spinner(
     ctx: hemogram.core.Ctx,
     claims: Vec<hemogram.claims.Claim>,
     all: bool,
-) -> hemogram.radar.RadarDoc needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+) -> hemogram.radar.RadarDoc needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let cands: Vec<hemogram.radar.Candidate> = hemogram.radar.filter_candidates(hemogram.radar.candidates(oc, en), ctx.filter.clone())
     hemogram.radar.populate_exists(mut cands)
     let (scan_list, pruned_missing, pruned_idle): (Vec<hemogram.radar.Candidate>, u64, u64) = if all {
@@ -152,17 +153,31 @@ priv fn radar_with_spinner(
         (pr.kept, pr.pruned_missing, pr.pruned_idle)
     }
     let total: u64 = scan_list.len()
-    let wts: Vec<hemogram.radar.WorktreeView> = []
-    if total == 0u64 {
+    let wts: Vec<hemogram.radar.WorktreeView> = if total == 0u64 {
         hemogram.progress.step(mut sp, "scanning worktrees", "nothing recorded yet")
+        []
     } else {
         hemogram.progress.step(mut sp, "scanning worktrees", "0 / ${total}")
-    }
-    let done: u64 = 0u64
-    for c in scan_list {
-        wts.push(hemogram.radar.scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
-        done += 1u64
-        hemogram.progress.step(mut sp, "scanning worktrees", "${done} / ${total}")
+        let tick: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+        let start_ms: i64 = std.time.wall_ns() / 1_000_000i64
+        scope {
+            let scan_task: std.tasks.Task<Vec<hemogram.radar.WorktreeView>, std.tasks.NoError> = fork {
+                hemogram.radar.scan_all_parallel_progress(scan_list, ctx.now_ms, cfg.active_minutes, cfg.stale_days, tick)
+            }
+            let done: u64 = 0u64
+            while done < total {
+                match tick.recv_timeout(80_000_000u64) {
+                    .Ok(_) => { done += 1u64 },
+                    .Err(_) => {},
+                }
+                let now_ms: i64 = std.time.wall_ns() / 1_000_000i64
+                hemogram.progress.step_scan(mut sp, done, total, now_ms - start_ms)
+            }
+            tick.close()
+            let joined: Vec<hemogram.radar.WorktreeView> = std.tasks.Task.join_ok(move scan_task)
+            std.sync.Channel.release<()>(move tick)
+            joined
+        }
     }
     hemogram.radar.finish(cfg, ctx, claims, mut wts, pruned_missing, pruned_idle)
 }
@@ -467,6 +482,7 @@ pub fn main() -> u8 {
         }
 
         if cmd == "focus" {
+            provide { std.tasks.PoolTasks } {
             let sp: hemogram.progress.Spinner = hemogram.progress.start("reading sources", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), 3u64)
@@ -503,6 +519,7 @@ pub fn main() -> u8 {
             }
             write_out(hemogram.render.render_focus(doc, hemogram.style.resolve(o.color.clone())))
             return 0u8
+            }
         }
 
         if cmd == "usage" {
@@ -564,6 +581,7 @@ pub fn main() -> u8 {
         }
 
         if cmd == "worktrees" {
+            provide { std.tasks.PoolTasks } {
             let sp: hemogram.progress.Spinner = hemogram.progress.start("reading sources", "OpenCode")
             let cfg: hemogram.config.Config = hemogram.config.load_config()
             let ctx: hemogram.core.Ctx = hemogram.core.live_ctx(o.project.clone(), o.limit)
@@ -591,6 +609,7 @@ pub fn main() -> u8 {
             let style: hemogram.style.Style = hemogram.style.resolve(o.color.clone())
             write_out(hemogram.render.render_worktrees(doc, style, ctx.now_ms, o.limit))
             return 0u8
+            }
         }
 
         if cmd == "claims" {
