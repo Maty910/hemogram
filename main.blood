@@ -131,6 +131,24 @@ priv fn load_sources_with_progress(
     (oc, en, vd)
 }
 
+/// Polls `tick` for one `()` per finished candidate, redrawing the done/total bar, until either
+/// `total` ticks land or `tick` closes. Closing (not just counting ticks) is what lets this
+/// return once the forked scan is actually done even if a worker never ticked: the ticks are a
+/// progress hint, not the termination signal, so a missing tick cannot hang the CLI forever.
+priv fn wait_for_scan_ticks(tick: std.sync.Channel<()>, total: u64, mut sp: hemogram.progress.Spinner, start_ms: i64) -> u64 needs { std.sys.Clock, std.sys.Stdio } {
+    let done: u64 = 0u64
+    while done < total {
+        match tick.recv_timeout(80_000_000u64) {
+            .Ok(_) => { done += 1u64 },
+            .Err(.Timeout) => {},
+            .Err(.Closed) => { break },
+        }
+        let now_ms: i64 = std.time.wall_ns() / 1_000_000i64
+        hemogram.progress.step_scan(mut sp, done, total, now_ms - start_ms)
+    }
+    done
+}
+
 /// Scans worktree candidates concurrently, polling a completion channel so the live done/total
 /// bar reflects workers as they actually finish rather than a fixed per-candidate step.
 /// Candidates with a missing path or idle longer than `cfg.radar_prune_days` are pruned before
@@ -162,18 +180,11 @@ priv fn radar_with_spinner(
         let start_ms: i64 = std.time.wall_ns() / 1_000_000i64
         scope {
             let scan_task: std.tasks.Task<Vec<hemogram.radar.WorktreeView>, std.tasks.NoError> = fork {
-                hemogram.radar.scan_all_parallel_progress(scan_list, ctx.now_ms, cfg.active_minutes, cfg.stale_days, tick)
+                let result: Vec<hemogram.radar.WorktreeView> = hemogram.radar.scan_all_parallel_progress(scan_list, ctx.now_ms, cfg.active_minutes, cfg.stale_days, tick)
+                tick.close()
+                result
             }
-            let done: u64 = 0u64
-            while done < total {
-                match tick.recv_timeout(80_000_000u64) {
-                    .Ok(_) => { done += 1u64 },
-                    .Err(_) => {},
-                }
-                let now_ms: i64 = std.time.wall_ns() / 1_000_000i64
-                hemogram.progress.step_scan(mut sp, done, total, now_ms - start_ms)
-            }
-            tick.close()
+            let _done: u64 = wait_for_scan_ticks(tick, total, mut sp, start_ms)
             let joined: Vec<hemogram.radar.WorktreeView> = std.tasks.Task.join_ok(move scan_task)
             std.sync.Channel.release<()>(move tick)
             joined
@@ -394,6 +405,37 @@ test "parse_opts reads values and rejects unknown flags" {
     assert wa.all
     let wn: Opts = match parse_opts(["worktrees"], move Opts.default()) { .Ok(v) => v, .Err(_) => Opts.default() }
     assert !wn.all
+}
+
+@timeout(ms: 2_000)
+test "wait_for_scan_ticks terminates on a closed channel even with fewer ticks than total" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let sp: hemogram.progress.Spinner = hemogram.progress.start("scanning worktrees", "")
+        let tick: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+        let _ = tick.try_send(())
+        let _ = tick.try_send(())
+        let _ = tick.try_send(())
+        tick.close()
+        let done: u64 = wait_for_scan_ticks(tick, 8u64, mut sp, 0i64)
+        assert done == 3u64
+        std.sync.Channel.release<()>(move tick)
+    }
+}
+
+@timeout(ms: 2_000)
+test "wait_for_scan_ticks returns once every tick lands" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let sp: hemogram.progress.Spinner = hemogram.progress.start("scanning worktrees", "")
+        let tick: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+        let _ = tick.try_send(())
+        let _ = tick.try_send(())
+        let done: u64 = wait_for_scan_ticks(tick, 2u64, mut sp, 0i64)
+        assert done == 2u64
+        tick.close()
+        std.sync.Channel.release<()>(move tick)
+    }
 }
 
 pub fn main() -> u8 {
