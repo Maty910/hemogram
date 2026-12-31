@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square"></a>
   <img alt="written in Blood" src="https://img.shields.io/badge/written%20in-Blood%200.0.28-a78bfa?style=flat-square">
   <img alt="MCP stdio" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC-e11d48?style=flat-square">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.1-8b5cf6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.6.0-8b5cf6?style=flat-square">
 </p>
 
 <h1 align="center">Hemogram</h1>
@@ -519,8 +519,10 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | --- | --- |
 | `opencode.blood` | Read-only `bsqlite` adapter: sessions + project base, worktree split, open todos, model id from the JSON column. |
 | `engram.blood` | Read-only `bsqlite` adapter: memories (no `session_summary`), review-due flags, worktree session directories. |
-| `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`. |
-| `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings, claim badges. |
+| `vault.blood` | Recursive markdown scan (`std.sys.Fs`): notes, daily notes, `- [ ]` checkboxes, `#tags`, opt-in transcript metadata. |
+| `vault_cache.blood` | Persisted note index (`<state_dir>/vault_index.json`): staleness by mtime+size, per-note title/date/daily-flag/open-tasks only, never the note body or transcripts. |
+| `radar.blood` | Worktree radar: candidates from both databases, branch and status via `pkg/git`, overlap and `same_task` findings, claim badges, idle/missing pruning with `--all` to opt out. |
+| `wizard.blood` | Pure step machine behind `hemogram init`'s interactive setup wizard; `Config.to_toml` and preview rendering, config backup on overwrite. |
 | `claims.blood` | Worktree claims: leases in `<state_dir>/claims.json`, issue-key matching, conflict/force rules, atomic save. |
 | `focus.blood` | Focus engine: ranks and trims claims, worktrees, Engram search hits, todos, tasks, sessions and notes per project/query. |
 | `tui_screen.blood` | `hemogram tui`: `pkg/tui` view with project sidebar + detail, scrollable radar and focus views; headless-tested state and key handling. |
@@ -533,7 +535,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `main.blood` | CLI parsing and dispatch. |
 | `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, **54 cases**) and never touch your real databases, your real claims file or your real vault: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, vault cache planning/round-trip, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, Engram FTS query building, focus ranking/dedup, focus renderers/brief, TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **109 cases**) and never touch your real databases, your real claims file or your real vault: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, vault cache planning/round-trip, config rules/`Config.to_toml` round-trip, the setup wizard's step machine and config backup, usage/resume/tasks aggregation, radar candidates/findings/pruning, claim leases/conflicts, Engram FTS query building, focus ranking/dedup, focus renderers/brief, TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests
@@ -545,18 +547,19 @@ blood lint          # style and dead code (dependency advisories may appear)
 
 ## Status and roadmap
 
-`0.5.1` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
+`0.6.0` — verified against OpenCode 2.6.7 (`session_v2`), Engram 3.7.0 and an Obsidian vault with 600+ notes.
 
 - [x] Read-only adapters: OpenCode, Engram, Obsidian
 - [x] CLI: `resume`, `brief`, `focus`, `usage`, `tasks`, `health`, `init`
+- [x] Interactive setup wizard for `hemogram init` (OpenCode/Engram/vault/state-dir prompts, preview, confirmed overwrite with backup)
 - [x] Focus engine: query/project context pack with Engram full-text search (trigram FTS5), ranked snippets and hidden-item counts; `--brief` Markdown pack for session-start hooks
 - [x] MCP server over stdio (nine tools, including `hemogram_focus`)
 - [x] JSON / JSONL output for `bjq`
 - [x] Terminal colors (red / violet palette, `--color`, `NO_COLOR`)
-- [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees)
+- [x] Worktree radar (pure Blood `pkg/git`, collisions, stale dirty worktrees, idle/missing pruning)
 - [x] Explicit claims / leases (`hemogram claim` / `release` / `claims`) checked by agents before opening a worktree
 - [x] Terminal UI with Blood's `pkg/tui` (`hemogram tui`: projects + radar + focus, live refresh)
-- [ ] Optional vault index for very large vaults
+- [x] Vault scoping (path-segment folder rules), opt-in meeting transcripts, and a persisted vault note index for large vaults
 
 See [CHANGELOG.md](CHANGELOG.md) for the release history.
 
