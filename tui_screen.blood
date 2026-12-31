@@ -916,7 +916,7 @@ test "assemble_state with all=true keeps a missing-path and an idle candidate (l
             todos: [],
         }
         let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0, memories: [], due: 0, sessions: [] }
-        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [] }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [], transcripts: [] }
         let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
         let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now, "2026-12-23 00:00:00", "2026-12-23", "2026-12-23 00:00", "", 10u64)
         provide { std.sys.Clock.Fixed } {

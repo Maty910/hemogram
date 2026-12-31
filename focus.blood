@@ -491,7 +491,7 @@ test "focus meetings are opt-in per project rule and folder-matched only" {
                 project: "apps", base: "/home/u/dev/apps", worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [], meetings: [],
             }],
         }
-        let radar: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc { generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64, worktrees: [], findings: [], claims: [], active: 0u64, dirty: 0u64, stale: 0u64 }
+        let radar: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc { generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64, worktrees: [], findings: [], claims: [], active: 0u64, dirty: 0u64, stale: 0u64, pruned_missing: 0u64, pruned_idle: 0u64 }
         let on: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, [], cfg, ctx, "", "apps", 5u64)
         assert on.meetings.len() == 1u64
         assert on.meetings[0].title == "2026-12-23 standup"
