@@ -7,6 +7,7 @@ pub struct ProjectRule {
     pub name: str,
     pub folders: Vec<str>,
     pub keywords: Vec<str>,
+    pub include_transcripts: bool,
 }
 
 pub struct Config {
@@ -23,6 +24,7 @@ pub struct Config {
     pub claim_ttl_minutes: i64,
     pub roles: Vec<(str, str)>,
     pub rules: Vec<ProjectRule>,
+    pub vault_cache: bool,
 }
 
 pub fn default_config(home: str) -> Config {
@@ -40,6 +42,7 @@ pub fn default_config(home: str) -> Config {
         claim_ttl_minutes: 240i64,
         roles: [],
         rules: [],
+        vault_cache: true,
     }
 }
 
@@ -61,19 +64,40 @@ pub fn Config.rule_for(cfg: Config, project: str) -> Option<ProjectRule> {
 
 /// True when a note (relative path + title) belongs to the project described by `rule`.
 pub fn rule_matches(rule: ProjectRule, rel: str, title: str) -> bool {
-    let path_l: str = hemogram.util.lower(rel)
-    for folder in rule.folders {
-        let f0: str = trim_lower(folder)
-        let f: str = if f0.ends_with("/**") { f0[0..f0.len() - 3].clone() } else { f0.clone() }
-        if f.is_empty() { continue }
-        if path_l.starts_with(f) || path_l.contains(f) { return true }
-    }
+    if rule_matches_folder_only(rule, rel) { return true }
     for kw in rule.keywords {
         let k: str = std.text.trim(kw.clone())
         if k.is_empty() { continue }
         if title.contains(k) { return true }
     }
     false
+}
+
+/// True when `rel` falls under one of `rule`'s folders, ignoring keywords. A folder matches
+/// only at a path-segment boundary: `apps/**` matches `apps/x.md`, not `other-apps-archive/x.md`.
+pub fn rule_matches_folder_only(rule: ProjectRule, rel: str) -> bool {
+    let path_l: str = hemogram.util.lower(rel)
+    for folder in rule.folders {
+        let f: str = folder_prefix(folder)
+        if path_has_folder(path_l, f) { return true }
+    }
+    false
+}
+
+/// Normalizes a configured folder value so `apps/`, `./apps/**` and `apps` all behave like
+/// `apps/**`: strips a leading `./`, a trailing `/**`, then any trailing `/`.
+priv fn folder_prefix(folder: str) -> str {
+    let f0: str = trim_lower(folder)
+    let f1: str = if f0.starts_with("./") { f0[2..].clone() } else { f0.clone() }
+    let f2: str = if f1.ends_with("/**") { f1[0..f1.len() - 3].clone() } else { f1.clone() }
+    if f2.len() > 1 && f2.ends_with("/") { f2[0..f2.len() - 1].clone() } else { f2.clone() }
+}
+
+priv fn path_has_folder(path_l: str, folder_l: str) -> bool {
+    if folder_l.is_empty() { return false }
+    if path_l == folder_l { return true }
+    if path_l.starts_with("${folder_l}/") { return true }
+    path_l.contains("/${folder_l}/")
 }
 
 priv fn trim_lower(s: str) -> str {
@@ -118,6 +142,7 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
     if doc.get_int("radar_prune_days") is .Some(v) && v > 0i64 { cfg.radar_prune_days = v }
     if doc.get_str("state_dir") is .Some(v) { cfg.state_dir = resolve_path(home, v) }
     if doc.get_int("claim_ttl_minutes") is .Some(v) && v > 0i64 { cfg.claim_ttl_minutes = v }
+    if doc.get_bool("vault_cache") is .Some(v) { cfg.vault_cache = v }
 
     match doc.get_table("roles") {
         .Some(toml.Value.Table { entries }) => {
@@ -137,6 +162,7 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
                         name: hemogram.util.lower(e.key),
                         folders: [],
                         keywords: [],
+                        include_transcripts: false,
                     }
                     if e.value.get_array("folders") is .Some(items) {
                         for it in items {
@@ -148,6 +174,7 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
                             if it is toml.Value.Str { v } { rule.keywords.push(v.clone()) }
                         }
                     }
+                    if e.value.get_bool("include_transcripts") is .Some(v) { rule.include_transcripts = v }
                     cfg.rules.push(rule)
                 }
             }
@@ -206,6 +233,7 @@ pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
         let parsed: Option<i64> = (try std.num.parse_i64(v)).ok()
         if parsed is .Some(n) && n > 0i64 { cfg.radar_prune_days = n }
     }
+    if std.sys.Env.var("HEMOGRAM_NO_VAULT_CACHE") is .Some(v) && !v.is_empty() { cfg.vault_cache = false }
     if cfg.vault.is_empty() {
         if detect_vault(cfg.home) is .Some(v) { cfg.vault = v }
     }
@@ -223,6 +251,7 @@ stale_days = 10
 radar_prune_days = 45
 state_dir = "~/state"
 claim_ttl_minutes = 45
+vault_cache = false
 
 [roles]
 thor = "build"
@@ -231,6 +260,7 @@ heimdall = "review"
 [projects.apps]
 folders = ["apps/**"]
 keywords = ["DEV-", "Reports"]
+include_transcripts = true
 "#
     let cfg: Config = apply_toml(move default_config(home), text)
     assert cfg.opencode_db == "/home/u/oc.db"
@@ -245,6 +275,8 @@ keywords = ["DEV-", "Reports"]
     assert cfg.rules.len() == 1
     assert cfg.rules[0].name == "apps"
     assert cfg.rules[0].folders[0] == "apps/**"
+    assert cfg.rules[0].include_transcripts
+    assert !cfg.vault_cache
     assert note_matches(cfg, "apps", "apps/meeting-notes/x.md", "x")
     assert note_matches(cfg, "apps", "notes/dev-342.md", "DEV-342 fix")
     assert !note_matches(cfg, "apps", "Busqueda/dev-remoto.md", "dev-remoto")
@@ -271,9 +303,38 @@ test "malformed toml keeps defaults" {
     assert cfg.opencode_db == "/home/u/.local/share/opencode/opencode.db"
     assert cfg.vault == ""
     assert cfg.radar_prune_days == 90
+    assert cfg.vault_cache
 }
 
 test "non-positive radar_prune_days in toml is ignored" {
     let cfg: Config = apply_toml(move default_config("/home/u"), "radar_prune_days = 0")
     assert cfg.radar_prune_days == 90
+}
+
+test "folder rule matching requires a path-segment boundary" {
+    let rule: ProjectRule = ProjectRule { name: "apps", folders: ["apps/**"], keywords: [], include_transcripts: false }
+    assert rule_matches(rule, "apps/x.md", "x")
+    assert rule_matches(rule, "apps/meeting-notes/x.md", "x")
+    assert !rule_matches(rule, "other-apps-archive/x.md", "post")
+    assert !rule_matches(rule, "my-apps/x.md", "post")
+    assert !rule_matches_folder_only(rule, "other-apps-archive/x.md")
+    assert rule_matches_folder_only(rule, "apps/x.md")
+}
+
+test "folder rule matching normalizes trailing slash, leading dot-slash and bare names" {
+    let trailing_slash: ProjectRule = ProjectRule { name: "apps", folders: ["apps/"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(trailing_slash, "apps/x.md")
+    assert !rule_matches_folder_only(trailing_slash, "apps-old/x.md")
+
+    let dot_wildcard: ProjectRule = ProjectRule { name: "apps", folders: ["./apps/**"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(dot_wildcard, "apps/x.md")
+    assert !rule_matches_folder_only(dot_wildcard, "apps-old/x.md")
+
+    let bare: ProjectRule = ProjectRule { name: "apps", folders: ["apps"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(bare, "apps/x.md")
+    assert !rule_matches_folder_only(bare, "apps-old/x.md")
+
+    let nested: ProjectRule = ProjectRule { name: "apps", folders: ["team/apps/**"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(nested, "team/apps/x.md")
+    assert !rule_matches_folder_only(nested, "team/apps-old/x.md")
 }

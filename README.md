@@ -105,7 +105,7 @@ hemogram init
 | --- | --- | --- | --- |
 | **OpenCode** | `~/.local/share/opencode/opencode.db` | `session_v2`, `project`, `todo` | credentials, messages, parts, prompts |
 | **Engram** | `~/.engram/engram.db` | `observations` (without auto `session_summary` rows), worktree rows of `sessions` | settings, sync state, prompts |
-| **Obsidian** | auto-detected under `~/Documents`, or configured | `*.md` notes: open checkboxes, daily notes, paths and titles | hidden folders (`.obsidian`, `.trash`), attachments, `*.transcript.md` |
+| **Obsidian** | auto-detected under `~/Documents`, or configured | `*.md` notes: open checkboxes, daily notes, paths and titles; `*.transcript.md` names and dates only, when a project opts in | hidden folders (`.obsidian`, `.trash`), attachments, the body of any `*.transcript.md` |
 | **Git worktrees** | paths recorded by the two databases | branch, staged/unstaged/untracked paths via `pkg/git` | index, refs, any file in the repository |
 
 Each adapter is small and independent. When both OpenCode and Engram touched a worktree, it is shown once as `mixed`. Worktrees are grouped under their real repository and appear as their own task:
@@ -386,8 +386,9 @@ Everything is optional. Precedence: defaults → `~/.config/hemogram/config.toml
 # active_minutes = 120               # worktree radar: activity window
 # stale_days = 14                    # worktree radar: dirty worktrees older than this are stale
 # radar_prune_days = 90              # worktree radar: skip candidates idle longer than this (--all to include)
-# state_dir = "~/.local/state/hemogram"  # claims.json lives here
+# state_dir = "~/.local/state/hemogram"  # claims.json and vault_index.json live here
 # claim_ttl_minutes = 240            # default lease length for hemogram claim
+# vault_cache = true                 # persisted note index; false forces a full re-parse every run
 
 # Agent names recorded by OpenCode → roles shown next to them.
 [roles]
@@ -399,6 +400,7 @@ heimdall = "review"
 [projects.apps]
 folders = ["apps/**", "meeting-notes/**"]
 keywords = ["TASK-", "Reports"]
+include_transcripts = true          # opt-in: surface this project's Hex voice transcripts as meetings
 ```
 
 | Environment variable | Overrides |
@@ -407,11 +409,32 @@ keywords = ["TASK-", "Reports"]
 | `HEMOGRAM_ENGRAM_DB` | Engram database path |
 | `HEMOGRAM_VAULT` | Obsidian vault path |
 | `HEMOGRAM_CONFIG` | Config file path |
-| `HEMOGRAM_STATE_DIR` | Directory holding `claims.json` |
+| `HEMOGRAM_STATE_DIR` | Directory holding `claims.json` and `vault_index.json` |
 | `HEMOGRAM_RADAR_PRUNE_DAYS` | Worktree radar idle-prune window (days) |
 | `HEMOGRAM_NO_SPINNER` | Non-empty disables the CLI loading spinner on stderr |
+| `HEMOGRAM_NO_VAULT_CACHE` | Non-empty disables the vault note cache (always re-parses) |
 
 Notes are assigned to a project by its rule when one exists, otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `TASK-` do not match words like `task-list`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.
+
+---
+
+## Vault scoping & meetings
+
+A project's `folders` rule matches at a **path-segment boundary**: `apps/**` matches `apps/x.md` and `apps/meeting-notes/x.md`, but never `other-apps-archive/x.md`. The recommended vault layout keeps each project under its own top-level folder, with a dedicated meeting notes subfolder:
+
+```
+MyVault/
+  apps/
+    meeting-notes/
+      2026-12-23 standup.transcript.md
+    sprint.md
+  finance/
+    plan.md
+```
+
+Hex voice transcripts (`*.transcript.md`) are always invisible: their body is never read and they never appear as notes or tasks. A project can opt in to listing them as **metadata only** (title and date, never the body) with `include_transcripts = true` on its folder rule; they then appear as `meetings` nested under that project in `hemogram resume` and `hemogram focus` (CLI, `--json`/`--jsonl`, MCP, and `focus --brief`), and only for notes matched by that project's `folders` (keywords never apply to transcripts).
+
+`hemogram` keeps a persisted index of parsed notes (`vault_index.json` in `state_dir`) so unchanged files are not re-parsed on every run; a missing, corrupt or mismatched cache just means a full rebuild, never a crash. Per note, the cache stores only its relative path, modified time and byte size (the staleness key), title, date, daily flag, and the open task text and tags parsed from its checklist items — never the full note body, and never transcripts (`*.transcript.md` files are always listed as metadata only, never cached or read). Staleness is keyed on modified time and byte size, not content: a note rewritten with the same two values is reused stale until one of them changes — an accepted trade-off, not a bug. Disable the cache with `vault_cache = false` in the config file, `HEMOGRAM_NO_VAULT_CACHE` in the environment, or by deleting `vault_index.json`, which forces a full rebuild on the next run.
 
 ---
 
@@ -483,7 +506,7 @@ The file size and free-page ratio come from the 100-byte SQLite header, read wit
 | `main.blood` | CLI parsing and dispatch. |
 | `util.blood` | Path, date, time and JSON-string helpers. |
 
-Tests live next to the code (`test "..."` blocks, **45 cases**) and never touch your real databases or your real claims file: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, Engram FTS query building, focus ranking/dedup, focus renderers/brief, TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
+Tests live next to the code (`test "..."` blocks, **54 cases**) and never touch your real databases, your real claims file or your real vault: adapters are exercised against synthetic structs, and the SQLite header parser, worktree splitting, vault parsing, vault cache planning/round-trip, config rules, usage/resume/tasks aggregation, radar candidates/findings, claim leases/conflicts, Engram FTS query building, focus ranking/dedup, focus renderers/brief, TUI drawing/keys via `tui.TestApp` and the JSON-RPC handler are unit-tested.
 
 ```sh
 blood test          # unit tests

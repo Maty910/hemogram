@@ -167,7 +167,7 @@ pub fn project_lines(s: State) -> Vec<TuiLine> {
         return out
     }
     let p: hemogram.model.ProjectResume = sel ?? hemogram.model.ProjectResume {
-        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
+        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [], meetings: [],
     }
 
     push_section(mut out, "WORKTREES")
@@ -361,7 +361,7 @@ pub fn focus_lines(s: State) -> Vec<TuiLine> {
     }
     let doc: hemogram.model.FocusDoc = found ?? hemogram.model.FocusDoc {
         generated_at: "".clone(), project: "".clone(), query: "".clone(), sources: [], claims: [], worktrees: [],
-        memories: [], todos: [], tasks: [], sessions: [], notes: [],
+        memories: [], todos: [], tasks: [], sessions: [], notes: [], meetings: [],
         hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64 },
     }
     let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
@@ -569,7 +569,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
 priv fn p_default() -> hemogram.model.ProjectResume {
     hemogram.model.ProjectResume {
-        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
+        project: "".clone(), base: "".clone(), worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [], meetings: [],
     }
 }
 
@@ -848,6 +848,7 @@ priv fn test_state() -> State {
         todos: [hemogram.model.TaskView { text: "Add a regression test".clone(), note: "Pagination audit".clone(), date: "2026-12-23".clone(), tags: "high".clone() }],
         notes: [hemogram.model.NoteView { note: "apps/sprint.md".clone(), title: "sprint".clone(), date: "".clone(), open_tasks: 1u64 }],
         tasks: [hemogram.model.TaskView { text: "Confirm the deploy".clone(), note: "apps/sprint.md".clone(), date: "".clone(), tags: "".clone() }],
+        meetings: [],
     }
     let wt: hemogram.radar.WorktreeView = hemogram.radar.WorktreeView {
         project: "apps".clone(), task: "dev-342-fix".clone(), branch: "feat/dev-342".clone(), path: "/w/a".clone(), runtime: "opencode".clone(),
@@ -865,6 +866,7 @@ priv fn test_state() -> State {
         tasks: [hemogram.model.FocusTask { project: "apps".clone(), source: "vault".clone(), text: "Confirm the deploy".clone(), context: "apps/sprint.md".clone(), date: "".clone(), tags: "".clone() }],
         sessions: [hemogram.model.FocusSession { project: "apps".clone(), id: "s1".clone(), title: "Pagination audit".clone(), agent: "odin".clone(), model: "gpt".clone(), updated: "2026-12-23 15:00".clone(), worktree: "dev-342-fix".clone(), cost_usd: 1.2 }],
         notes: [hemogram.model.FocusNote { project: "apps".clone(), note: "apps/sprint.md".clone(), title: "sprint".clone(), date: "".clone(), open_tasks: 1u64 }],
+        meetings: [],
         hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64 },
     }
     State {
@@ -1016,7 +1018,7 @@ test "focus docs build per project from radar claims and worktrees" {
         let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3u64)
         let oc: hemogram.opencode.OcData = hemogram.opencode.OcData { ok: true, error: "", schema: "session_v2", sessions: [], todos: [] }
         let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0u64, memories: [], sessions: [], due: 0u64 }
-        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [] }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [], transcripts: [] }
         let raw: Vec<hemogram.claims.Claim> = [hemogram.claims.Claim { project: "apps", task: "dev-342-fix", agent: "odin", note: "pagination refactor", created_ms: 1i64, expires_ms: 1_798_030_800_000i64 }]
         let docs: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, st.resume, st.radar, raw, cfg, ctx)
         assert docs.len() == 1u64
