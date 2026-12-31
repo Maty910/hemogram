@@ -2,9 +2,9 @@
 /// short-lived worktree claims stored in Hemogram's own state directory.
 namespace hemogram
 
-const VERSION: str = "0.5.1"
+const VERSION: str = "0.6.0"
 
-const HELP: str = r#"hemogram 0.5.1 — read-only context for OpenCode, Engram and Obsidian
+const HELP: str = r#"hemogram 0.6.0 — read-only context for OpenCode, Engram and Obsidian
 
 usage:
   hemogram resume [--project P] [--limit N] [--json | --jsonl]
@@ -54,10 +54,12 @@ output:
 
 environment:
   HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG, HEMOGRAM_STATE_DIR,
-  HEMOGRAM_RADAR_PRUNE_DAYS
+  HEMOGRAM_RADAR_PRUNE_DAYS, HEMOGRAM_NO_VAULT_CACHE
 
 Every source is opened read-only: Hemogram never writes to OpenCode, Engram, the vault or git.
-The only file it writes is its own claims state (~/.local/state/hemogram/claims.json).
+The only files it writes are its own claims state (~/.local/state/hemogram/claims.json), its
+vault note cache (~/.local/state/hemogram/vault_index.json) and, for hemogram init, its own
+config file (~/.config/hemogram/config.toml).
 "#
 
 const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; uncomment a line to set it.
