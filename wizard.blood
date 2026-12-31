@@ -406,6 +406,44 @@ test "a valid value advances and is stored" {
     }
 }
 
+test "check_opencode_db accepts a real session_v2 database" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-oc-fixture")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let db_path: str = "${tmp.path()}/opencode.db"
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            db.exec("CREATE TABLE session_v2 (id TEXT, title TEXT, agent TEXT, model TEXT, cost REAL, tokens_input INTEGER, tokens_output INTEGER, time_created INTEGER, time_updated INTEGER, parent_id TEXT, directory TEXT, project_id TEXT)")?
+            db.exec("CREATE TABLE project (id TEXT, worktree TEXT)")?
+            db.exec("CREATE TABLE todo (content TEXT, priority TEXT, session_id TEXT, time_updated INTEGER, status TEXT)")?
+            db.exec("INSERT INTO project VALUES ('p1', '')")?
+            db.exec("INSERT INTO session_v2 VALUES ('s1', 'Test Session', 'thor', '{\"id\":\"gpt-5\"}', 0.5, 10, 20, 1000, 2000, NULL, '/home/u/project', 'p1')")?
+        }
+
+        let err: str = check_opencode_db(tmp.path(), db_path)
+        assert err == ""
+    }
+}
+
+test "check_engram_db accepts a real observations database" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-eng-fixture")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let db_path: str = "${tmp.path()}/engram.db"
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            db.exec("CREATE TABLE observations (id INTEGER, project TEXT, type TEXT, title TEXT, topic_key TEXT, updated_at TEXT, review_after TEXT, deleted_at TEXT)")?
+            db.exec("CREATE TABLE sessions (project TEXT, directory TEXT, started_at TEXT)")?
+            db.exec("INSERT INTO observations (id, project, type, title, topic_key, updated_at, review_after, deleted_at) VALUES (1, 'hemogram', 'decision', 'Test', '', '2026-01-01 00:00:00', NULL, NULL)")?
+        }
+
+        let err: str = check_engram_db(tmp.path(), db_path)
+        assert err == ""
+    }
+}
+
 test "state_dir rejects an existing path that is not a directory" {
     provide { std.sys.MemFs() } {
         std.sys.Fs.make_dir_all("/home/u")?
