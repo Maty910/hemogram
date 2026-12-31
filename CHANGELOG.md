@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Worktree radar speed**: candidates whose path no longer exists, or idle longer than `radar_prune_days` (default 90, env `HEMOGRAM_RADAR_PRUNE_DAYS`), are pruned before the git scan; `--all` (CLI `worktrees`/`focus`) or `all: true` (MCP `hemogram_worktrees`/`hemogram_focus`) scans every candidate. Surviving candidates are scanned concurrently everywhere (`std.tasks.run_workers`), including the CLI `worktrees`/`focus` commands, which show a live Blood-red/violet done/total progress bar driven by worker completions instead of a fixed per-candidate step; output is unchanged byte-for-byte modulo the new pruned-count note.
+- **Worktree radar speed**: candidates whose path no longer exists, or idle longer than `radar_prune_days` (default 90, env `HEMOGRAM_RADAR_PRUNE_DAYS`), are pruned before the git scan; `--all` (CLI `worktrees`/`focus`) or `all: true` (MCP `hemogram_worktrees`/`hemogram_focus`) scans every candidate. The interactive `hemogram tui` always scans every candidate, including on a `r` refresh, so it never starts silently dropping a worktree it already showed. Surviving candidates are scanned concurrently everywhere (`std.tasks.run_workers`), including the CLI `worktrees`/`focus` commands, which show a live Blood-red/violet done/total progress bar driven by worker completions instead of a fixed per-candidate step (it terminates on worker completion even if a tick is lost); output is unchanged byte-for-byte modulo the new pruned-count note. A candidate path a stat call cannot check (e.g. a permission error) is kept and reported with a `git_error`, instead of being pruned as missing.
 
 ## 0.5.1 — 2026-12-30
 
