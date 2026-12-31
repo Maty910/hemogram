@@ -214,6 +214,10 @@ pub fn Config.to_toml(cfg: Config) -> str {
     toml.write_toml_basic_str(mut out, cfg.state_dir)
     out.push_str("\nclaim_ttl_minutes = ")
     out.push_i64(cfg.claim_ttl_minutes)
+    out.push_str("\nradar_prune_days = ")
+    out.push_i64(cfg.radar_prune_days)
+    out.push_str("\nvault_cache = ")
+    out.push_str(if cfg.vault_cache { "true" } else { "false" })
     out.push_str("\n")
     if !cfg.roles.is_empty() {
         out.push_str("\n[roles]\n")
@@ -231,7 +235,9 @@ pub fn Config.to_toml(cfg: Config) -> str {
         push_toml_str_array(mut out, rule.folders)
         out.push_str("]\nkeywords = [")
         push_toml_str_array(mut out, rule.keywords)
-        out.push_str("]\n")
+        out.push_str("]\ninclude_transcripts = ")
+        out.push_str(if rule.include_transcripts { "true" } else { "false" })
+        out.push_str("\n")
     }
     try { std.bytes.Bytes.into_str(move out)? } catch { std.Malformed { .. } => "" }
 }
@@ -403,7 +409,9 @@ test "Config.to_toml round-trips every scalar field plus roles and rules" {
     cfg.state_dir = "/home/u/state"
     cfg.claim_ttl_minutes = 60
     cfg.roles.push(("thor", "build"))
-    cfg.rules.push(ProjectRule { name: "apps", folders: ["apps/**"], keywords: ["DEV-"] })
+    cfg.radar_prune_days = 45
+    cfg.vault_cache = false
+    cfg.rules.push(ProjectRule { name: "apps", folders: ["apps/**"], keywords: ["DEV-"], include_transcripts: true })
 
     let text: str = cfg.to_toml()
     let back: Config = apply_toml(move default_config(home), text)
@@ -415,11 +423,14 @@ test "Config.to_toml round-trips every scalar field plus roles and rules" {
     assert back.stale_days == cfg.stale_days
     assert back.state_dir == cfg.state_dir
     assert back.claim_ttl_minutes == cfg.claim_ttl_minutes
+    assert back.radar_prune_days == cfg.radar_prune_days
+    assert back.vault_cache == cfg.vault_cache
     assert back.role_of("thor") == "build"
     assert back.rules.len() == 1
     assert back.rules[0].name == "apps"
     assert back.rules[0].folders[0] == "apps/**"
     assert back.rules[0].keywords[0] == "DEV-"
+    assert back.rules[0].include_transcripts
 }
 
 test "Config.to_toml round-trips paths with quotes, backslashes and non-ASCII characters" {
