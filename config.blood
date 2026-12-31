@@ -81,9 +81,13 @@ pub fn rule_matches_folder_only(rule: ProjectRule, rel: str) -> bool {
     false
 }
 
+/// Normalizes a configured folder value so `apps/`, `./apps/**` and `apps` all behave like
+/// `apps/**`: strips a leading `./`, a trailing `/**`, then any trailing `/`.
 priv fn folder_prefix(folder: str) -> str {
     let f0: str = trim_lower(folder)
-    if f0.ends_with("/**") { f0[0..f0.len() - 3].clone() } else { f0.clone() }
+    let f1: str = if f0.starts_with("./") { f0[2..].clone() } else { f0.clone() }
+    let f2: str = if f1.ends_with("/**") { f1[0..f1.len() - 3].clone() } else { f1.clone() }
+    if f2.len() > 1 && f2.ends_with("/") { f2[0..f2.len() - 1].clone() } else { f2.clone() }
 }
 
 priv fn path_has_folder(path_l: str, folder_l: str) -> bool {
@@ -286,4 +290,22 @@ test "folder rule matching requires a path-segment boundary" {
     assert !rule_matches(rule, "my-apps/x.md", "post")
     assert !rule_matches_folder_only(rule, "other-apps-archive/x.md")
     assert rule_matches_folder_only(rule, "apps/x.md")
+}
+
+test "folder rule matching normalizes trailing slash, leading dot-slash and bare names" {
+    let trailing_slash: ProjectRule = ProjectRule { name: "apps", folders: ["apps/"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(trailing_slash, "apps/x.md")
+    assert !rule_matches_folder_only(trailing_slash, "apps-old/x.md")
+
+    let dot_wildcard: ProjectRule = ProjectRule { name: "apps", folders: ["./apps/**"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(dot_wildcard, "apps/x.md")
+    assert !rule_matches_folder_only(dot_wildcard, "apps-old/x.md")
+
+    let bare: ProjectRule = ProjectRule { name: "apps", folders: ["apps"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(bare, "apps/x.md")
+    assert !rule_matches_folder_only(bare, "apps-old/x.md")
+
+    let nested: ProjectRule = ProjectRule { name: "apps", folders: ["team/apps/**"], keywords: [], include_transcripts: false }
+    assert rule_matches_folder_only(nested, "team/apps/x.md")
+    assert !rule_matches_folder_only(nested, "team/apps-old/x.md")
 }
