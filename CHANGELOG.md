@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Worktree radar speed**: candidates whose path no longer exists, or idle longer than `radar_prune_days` (default 90, env `HEMOGRAM_RADAR_PRUNE_DAYS`), are pruned before the git scan; `--all` (CLI `worktrees`/`focus`) or `all: true` (MCP `hemogram_worktrees`/`hemogram_focus`) scans every candidate. The MCP tools scan surviving candidates concurrently (`std.tasks.run_workers`); CLI output is unchanged byte-for-byte modulo the new pruned-count note.
+
 ## 0.5.1 — 2026-12-30
 
 - **Toolchain**: moved to Blood **0.0.28** (`blood update` / `blood toolchain use`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.28`).
