@@ -81,6 +81,7 @@ const CONFIG_EXAMPLE: str = r#"# Hemogram configuration. Every key is optional; 
 # [projects.apps]
 # folders = ["apps/**"]
 # keywords = ["DEV-"]
+# include_transcripts = true          # opt-in: surface this project's Hex voice transcripts as meetings
 "#
 
 struct Opts {
@@ -1138,7 +1139,7 @@ test "init on a non-tty never overwrites an existing config" {
 test "init --yes on a tty with value flags never enters the interactive branch" {
     provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
         std.sys.Stdio.Capture.set_tty(true)
-        let o: Opts = Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, yes: true, opencode_db: "", engram_db: "", vault_path: "/home/u/Vault", state_dir_path: "" }
+        let o: Opts = Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, all: false, yes: true, opencode_db: "", engram_db: "", vault_path: "/home/u/Vault", state_dir_path: "" }
         let code: u8 = cmd_init(o)
         assert code == 0u8
         let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
