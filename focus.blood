@@ -328,17 +328,10 @@ pub fn build(
     for i in 0..std.num.min(tkaccs.len(), cap) { focus_tasks.push(tkaccs[i].view.clone()) }
     hidden.tasks = tkaccs.len() - focus_tasks.len()
 
-    // Opt-in meeting notes (Hex voice transcripts): metadata only, folder match only.
     let meaccs: Vec<MeetAcc> = []
     for p in resume.projects {
-        if cfg.rule_for(p.project) is .Some(rule) {
-            if rule.include_transcripts {
-                for t in vd.transcripts {
-                    if hemogram.config.rule_matches_folder_only(rule, t.rel) {
-                        meaccs.push(MeetAcc { ms: t.mtime_ms, view: hemogram.model.MeetingView { project: p.project.clone(), title: t.title.clone(), date: t.date.clone() } })
-                    }
-                }
-            }
+        for pair in hemogram.core.matching_meetings(cfg.rule_for(p.project), p.project, vd.transcripts) {
+            meaccs.push(MeetAcc { ms: pair.0, view: pair.1.clone() })
         }
     }
     meaccs.sort_by { (a: MeetAcc, b: MeetAcc) -> Ordering => b.ms.cmp(a.ms) }
