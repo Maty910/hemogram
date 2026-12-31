@@ -1,0 +1,194 @@
+/// Pure optimization over `vault.blood`: a persisted index of parsed notes
+/// (`<state_dir>/vault_index.json`) so `hemogram` does not re-parse unchanged files on every run.
+/// The vault itself is never written to; only Hemogram's own state file is. Output is identical
+/// whether the cache is on or off — a corrupt, missing or mismatched cache just means a full
+/// rebuild, never a crash.
+namespace hemogram.vault_cache
+
+pub const FILE_NAME: str = "vault_index.json"
+pub const VERSION: u64 = 1u64
+
+@derive(std.Json)
+pub struct CachedTask {
+    pub text: str,
+    pub tags: str,
+}
+
+@derive(std.Json)
+pub struct CachedNote {
+    pub rel: str,
+    pub mtime_ms: i64,
+    pub size: u64,
+    pub title: str,
+    pub date: str,
+    pub daily: bool,
+    pub tasks: Vec<CachedTask>,
+}
+
+@derive(std.Json)
+pub struct CacheFile {
+    pub version: u64,
+    pub vault: str,
+    pub notes: Vec<CachedNote>,
+}
+
+pub struct FileStat {
+    pub rel: str,
+    pub mtime_ms: i64,
+    pub size: u64,
+}
+
+pub enum PlanItem {
+    Reuse { note: CachedNote },
+    Parse { file: FileStat },
+}
+
+/// Path of the vault cache file for a configuration.
+pub fn file_path(cfg: hemogram.config.Config) -> str {
+    "${cfg.state_dir}/${FILE_NAME}"
+}
+
+priv fn find_cached(cached: Vec<CachedNote>, rel: str) -> Option<CachedNote> {
+    for c in cached {
+        if c.rel == rel { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// One decision per file in `files` (same order), preserving that order whether entries are
+/// reused or reparsed: unchanged files (same `mtime_ms` and `size` as the cache) are reused,
+/// changed or new files are queued to parse, and anything only in `cached` is dropped.
+pub fn plan(files: Vec<FileStat>, cached: Vec<CachedNote>) -> Vec<PlanItem> {
+    let out: Vec<PlanItem> = []
+    for f in files {
+        let hit: Option<CachedNote> = find_cached(cached, f.rel)
+        if hit is .Some(c) && c.mtime_ms == f.mtime_ms && c.size == f.size {
+            out.push(PlanItem.Reuse { note: c })
+        } else {
+            out.push(PlanItem.Parse { file: f.clone() })
+        }
+    }
+    out
+}
+
+/// Loads the cache at `path` when its version matches and it was built for `vault`. A missing,
+/// corrupt, version-mismatched or different-vault cache returns `None` (full rebuild).
+pub fn load(path: str, vault: str) -> Option<CacheFile> needs { std.sys.Fs } {
+    let text: Option<str> = (try std.sys.Fs.read_text(path)).ok()
+    if text is .None { return .None }
+    let raw: str = text ?? ""
+    let parsed: Option<CacheFile> = (try std.json.decode<CacheFile>(raw)).ok()
+    if parsed is .None { return .None }
+    let file: CacheFile = parsed ?? CacheFile { version: 0u64, vault: "", notes: [] }
+    if file.version != VERSION { return .None }
+    if file.vault != vault { return .None }
+    .Some(file)
+}
+
+/// Atomically writes the cache file, creating its directory when needed. Returns false on any
+/// I/O failure instead of crashing the caller; a failed save never corrupts prior state because
+/// the write lands through `std.sys.Fs.write_atomic`.
+pub fn save(path: str, file: CacheFile) -> bool needs { std.sys.Fs } {
+    let parent: Option<u64> = (try std.text.rfind(path, "/")).ok()
+    if parent is .Some(at) {
+        let dir: str = path[0..at].clone()
+        if !dir.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    let payload: str = std.json.encode<CacheFile>(file)
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(payload))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn sample(rel: str, mtime_ms: i64, size: u64) -> CachedNote {
+    CachedNote { rel: rel.clone(), mtime_ms, size, title: hemogram.vault.note_title(rel), date: "", daily: false, tasks: [] }
+}
+
+test "plan reuses unchanged files and reparses changed, new or deleted ones" {
+    let cached: Vec<CachedNote> = [
+        sample("a.md", 100i64, 10u64),
+        sample("b.md", 200i64, 20u64),
+        sample("c.md", 300i64, 30u64),
+        sample("gone.md", 400i64, 40u64),
+    ]
+    let files: Vec<FileStat> = [
+        FileStat { rel: "a.md", mtime_ms: 100i64, size: 10u64 },
+        FileStat { rel: "b.md", mtime_ms: 201i64, size: 20u64 },
+        FileStat { rel: "c.md", mtime_ms: 300i64, size: 31u64 },
+        FileStat { rel: "new.md", mtime_ms: 500i64, size: 50u64 },
+    ]
+    let items: Vec<PlanItem> = plan(files, cached)
+    assert items.len() == 4
+    if items[0] is .Reuse { note } { assert note.rel == "a.md" } else { assert false }
+    if items[1] is .Parse { file } { assert file.rel == "b.md" } else { assert false }
+    if items[2] is .Parse { file } { assert file.rel == "c.md" } else { assert false }
+    if items[3] is .Parse { file } { assert file.rel == "new.md" } else { assert false }
+}
+
+priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+test "accepted limitation: same mtime_ms and size with different content is reused stale" {
+    // Intentional trade-off: the staleness key is (mtime_ms, size), not a content hash. A file
+    // rewritten with different content but the same modification time and byte size (e.g. a
+    // clock rollback, or an editor that preserves both) is reused from the cache unchanged.
+    let cached: Vec<CachedNote> = [sample("a.md", 100i64, 10u64)]
+    let files: Vec<FileStat> = [FileStat { rel: "a.md", mtime_ms: 100i64, size: 10u64 }]
+    let items: Vec<PlanItem> = plan(files, cached)
+    assert items.len() == 1
+    if items[0] is .Reuse { note } { assert note.rel == "a.md" } else { assert false }
+}
+
+test "load rejects missing, corrupt, version-mismatched or different-vault caches" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-cache")?
+        let path: str = "${tmp.path()}/vault_index.json"
+        assert load(path, "/vault").is_none()
+        assert write(path, "not json")
+        assert load(path, "/vault").is_none()
+        assert write(path, std.json.encode(CacheFile { version: 2u64, vault: "/vault", notes: [] }))
+        assert load(path, "/vault").is_none()
+        assert write(path, std.json.encode(CacheFile { version: VERSION, vault: "/other", notes: [] }))
+        assert load(path, "/vault").is_none()
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "a second save to the same path self-heals: load returns only the latest cache" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-cache")?
+        let path: str = "${tmp.path()}/vault_index.json"
+        let first: CacheFile = CacheFile { version: VERSION, vault: "/vault", notes: [sample("a.md", 100i64, 10u64)] }
+        assert save(path, first)
+        let second: CacheFile = CacheFile { version: VERSION, vault: "/vault", notes: [sample("b.md", 200i64, 20u64)] }
+        assert save(path, second)
+        let back: Option<CacheFile> = load(path, "/vault")
+        assert back.is_some()
+        let f: CacheFile = back ?? CacheFile { version: 0u64, vault: "", notes: [] }
+        assert f.notes.len() == 1
+        assert f.notes[0].rel == "b.md"
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "save and load round trip in a temporary directory" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-cache")?
+        let path: str = "${tmp.path()}/nested/vault_index.json"
+        let file: CacheFile = CacheFile { version: VERSION, vault: "/vault", notes: [sample("a.md", 100i64, 10u64)] }
+        assert save(path, file)
+        let back: Option<CacheFile> = load(path, "/vault")
+        assert back.is_some()
+        let f: CacheFile = back ?? CacheFile { version: 0u64, vault: "", notes: [] }
+        assert f.notes.len() == 1
+        assert f.notes[0].rel == "a.md"
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}

@@ -91,6 +91,11 @@ struct NAcc {
     view: hemogram.model.FocusNote,
 }
 
+struct MeetAcc {
+    ms: i64,
+    view: hemogram.model.MeetingView,
+}
+
 struct TkAcc {
     score: i64,
     date: str,
@@ -105,7 +110,7 @@ struct CAcc {
 fn empty_hidden() -> hemogram.model.FocusHidden {
     hemogram.model.FocusHidden {
         claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64,
-        tasks: 0u64, sessions: 0u64, notes: 0u64,
+        tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64,
     }
 }
 
@@ -177,6 +182,7 @@ pub fn build(
     let focus_wts: Vec<hemogram.radar.WorktreeView> = []
     for i in 0..std.num.min(waccs.len(), cap) { focus_wts.push(waccs[i].view.clone()) }
     hidden.worktrees = waccs.len() - focus_wts.len()
+    hidden.pruned_worktrees = radar.pruned_missing + radar.pruned_idle
 
     // Memories: query uses Engram's ranked search hits; otherwise project memories, due first.
     let focus_memories: Vec<hemogram.model.FocusMemory> = []
@@ -323,6 +329,16 @@ pub fn build(
     for i in 0..std.num.min(tkaccs.len(), cap) { focus_tasks.push(tkaccs[i].view.clone()) }
     hidden.tasks = tkaccs.len() - focus_tasks.len()
 
+    let meaccs: Vec<MeetAcc> = []
+    for p in resume.projects {
+        for pair in hemogram.core.matching_meetings(cfg.rule_for(p.project), p.project, vd.transcripts) {
+            meaccs.push(MeetAcc { ms: pair.0, view: pair.1.clone() })
+        }
+    }
+    meaccs.sort_by { (a: MeetAcc, b: MeetAcc) -> Ordering => b.ms.cmp(a.ms) }
+    let focus_meetings: Vec<hemogram.model.MeetingView> = []
+    for m in meaccs { focus_meetings.push(m.view.clone()) }
+
     // Recent non-child, non-automation sessions.
     let saccs: Vec<SAcc> = []
     for s in oc.sessions {
@@ -366,6 +382,7 @@ pub fn build(
         tasks: focus_tasks,
         sessions: focus_sessions,
         notes: focus_notes,
+        meetings: focus_meetings,
         hidden,
     }
 }
@@ -408,6 +425,7 @@ test "focus ranks query hits, hides noise and counts omissions" {
                 hemogram.vault.VTask { text: "Rotate auth token secret", note: "apps/auth.md", date: "2026-12-23", tags: "#auth" },
                 hemogram.vault.VTask { text: "Unrelated chore", note: "apps/auth.md", date: "2026-12-23", tags: "" },
             ],
+            transcripts: [],
         }
         let resume: hemogram.model.ResumeDoc = hemogram.model.ResumeDoc {
             generated_at: "2026-12-23 15:00",
@@ -415,7 +433,7 @@ test "focus ranks query hits, hides noise and counts omissions" {
             sources: [hemogram.model.SourceView { name: "opencode", ok: true, detail: "ok" }],
             daily: hemogram.model.DailyView { date: "2026-12-23", note: "Daily Notes/2026-12-23.md", open: 0u64, tasks: [] },
             projects: [hemogram.model.ProjectResume {
-                project: "apps", base: "/home/u/dev/apps", worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [],
+                project: "apps", base: "/home/u/dev/apps", worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [], meetings: [],
             }],
         }
         let radar: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
@@ -426,6 +444,7 @@ test "focus ranks query hits, hides noise and counts omissions" {
             ],
             findings: [], claims: [],
             active: 1u64, dirty: 1u64, stale: 0u64,
+            pruned_missing: 2u64, pruned_idle: 1u64,
         }
         let claims: Vec<hemogram.claims.ClaimView> = [hemogram.claims.ClaimView { project: "apps", task: "auth-fix", issue_key: "auth", agent: "thor", note: "auth token", created: "2026-12-23 15:00", expires: "2026-12-23 17:00", created_ms: now_ms, expires_ms: now_ms + 7_200_000i64, remaining_minutes: 120i64 }]
         let doc: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, claims, cfg, ctx, "auth token", "apps", 1u64)
@@ -439,11 +458,45 @@ test "focus ranks query hits, hides noise and counts omissions" {
         assert doc.tasks[0].text.contains("auth")
         assert doc.worktrees.len() == 1u64
         assert doc.worktrees[0].task == "auth-fix"
+        assert doc.hidden.pruned_worktrees == 3u64
         assert doc.sessions.len() == 1u64
         assert doc.sessions[0].id == "s1"
         assert doc.notes.len() == 1u64
         let json: str = std.json.encode(doc)
         assert json.contains("\"memories\":[{")
         assert json.contains("\"hidden\":{")
+    }
+}
+
+test "focus meetings are opt-in per project rule and folder-matched only" {
+    provide { std.sys.Clock.Fixed } {
+        let now_ms: i64 = 1798027200000i64
+        let cfg0: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let cfg: hemogram.config.Config = hemogram.config.apply_toml(move cfg0, "[projects.apps]\nfolders = [\"apps/**\"]\ninclude_transcripts = true\n")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now_ms, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3u64)
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData { ok: true, error: "", schema: "session_v2", sessions: [], todos: [] }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0u64, memories: [], sessions: [], due: 0u64 }
+        let search: hemogram.engram.EngSearch = hemogram.engram.EngSearch { ok: true, error: "", hits: [] }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
+            ok: true, error: "", notes: [], tasks: [],
+            transcripts: [
+                hemogram.vault.Transcript { rel: "apps/meeting-notes/2026-12-23 standup.transcript.md", title: "2026-12-23 standup", date: "2026-12-23", mtime_ms: 10 },
+                hemogram.vault.Transcript { rel: "other-apps-archive/x.transcript.md", title: "x", date: "", mtime_ms: 5 },
+            ],
+        }
+        let resume: hemogram.model.ResumeDoc = hemogram.model.ResumeDoc {
+            generated_at: "2026-12-23 15:00", today: "2026-12-23",
+            sources: [], daily: hemogram.model.DailyView { date: "", note: "", open: 0u64, tasks: [] },
+            projects: [hemogram.model.ProjectResume {
+                project: "apps", base: "/home/u/dev/apps", worktrees: [], sessions: [], memories: [], review_due: 0u64, open_todos: 0u64, todos: [], notes: [], tasks: [], meetings: [],
+            }],
+        }
+        let radar: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc { generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64, worktrees: [], findings: [], claims: [], active: 0u64, dirty: 0u64, stale: 0u64, pruned_missing: 0u64, pruned_idle: 0u64 }
+        let on: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, [], cfg, ctx, "", "apps", 5u64)
+        assert on.meetings.len() == 1u64
+        assert on.meetings[0].title == "2026-12-23 standup"
+        assert on.meetings[0].project == "apps"
+        let off: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, [], hemogram.config.default_config("/home/u"), ctx, "", "apps", 5u64)
+        assert off.meetings.len() == 0u64
     }
 }

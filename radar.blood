@@ -49,6 +49,18 @@ pub struct RadarDoc {
     pub active: u64,
     pub dirty: u64,
     pub stale: u64,
+    pub pruned_missing: u64,
+    pub pruned_idle: u64,
+}
+
+/// Whether a candidate's worktree path stands, is gone, or could not be checked (a stat
+/// failure other than "not found", e.g. a permission error): `Unknown` must not be pruned
+/// as missing, since that would silently drop a worktree the scan could still report on.
+@derive(std.Copy)
+pub enum Existence {
+    Exists,
+    Missing,
+    Unknown,
 }
 
 pub struct Candidate {
@@ -59,6 +71,7 @@ pub struct Candidate {
     last_ms: i64,
     agent: str,
     runtime: str,
+    exists: Existence,
 }
 
 priv fn find_cand(xs: Vec<Candidate>, path: str) -> Option<u64> {
@@ -107,6 +120,7 @@ pub fn candidates(oc: hemogram.opencode.OcData, en: hemogram.engram.EngData) -> 
                 last_ms: s.updated_ms,
                 agent: s.agent.clone(),
                 runtime: "opencode".clone(),
+                exists: Existence.Unknown,
             })
         }
     }
@@ -131,6 +145,7 @@ pub fn candidates(oc: hemogram.opencode.OcData, en: hemogram.engram.EngData) -> 
             last_ms: ms,
             agent: "".clone(),
             runtime,
+            exists: Existence.Unknown,
         })
     }
     out
@@ -270,20 +285,115 @@ pub fn filter_candidates(cands: Vec<Candidate>, filter: str) -> Vec<Candidate> {
     out
 }
 
+/// Marks each candidate's path existence with a cheap stat, so pruning can run before the
+/// more expensive git scan. Uses `stat` rather than `exists` so a failure other than "not
+/// found" or "not a directory" (the two cases `std.sys.Fs.exists` itself answers `false`
+/// for) can be told apart and left `Unknown` rather than `Missing`, since AGENTS.md treats
+/// a missing source as data, not as grounds to prune it.
+pub fn populate_exists(mut cands: Vec<Candidate>) needs { std.sys.Fs } {
+    for i in 0..cands.len() {
+        cands[i].exists = try {
+            std.sys.Fs.stat(cands[i].path)?
+            Existence.Exists
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .NotFound | .NotDir { Existence.Missing } else { Existence.Unknown }
+        }
+    }
+}
+
+pub struct PruneResult {
+    pub kept: Vec<Candidate>,
+    pub pruned_missing: u64,
+    pub pruned_idle: u64,
+}
+
+/// Drops candidates whose path is definitely missing (`pruned_missing`) or that have been
+/// idle longer than `max_age_days` (`pruned_idle`; `last_ms <= 0` counts as idle). A candidate
+/// whose existence is `Unknown` (a stat error) is kept so the git scan can report on it.
+/// Preserves the relative order of survivors. Pure: `cands` must already have `exists` populated.
+pub fn prune_candidates(cands: Vec<Candidate>, now_ms: i64, max_age_days: i64) -> PruneResult {
+    let kept: Vec<Candidate> = []
+    let pruned_missing: u64 = 0u64
+    let pruned_idle: u64 = 0u64
+    for c in cands {
+        if c.exists is .Missing {
+            pruned_missing += 1u64
+            continue
+        }
+        let idle: bool = c.last_ms <= 0i64 || now_ms - c.last_ms > max_age_days * 86_400_000i64
+        if idle {
+            pruned_idle += 1u64
+            continue
+        }
+        kept.push(c.clone())
+    }
+    PruneResult { kept, pruned_missing, pruned_idle }
+}
+
+/// SPIKE: scans every candidate concurrently via `std.tasks.run_workers`, preserving index
+/// order. Adopted only if it proves byte-identical to the serial scan on a fixed fixture.
+pub fn scan_all_parallel(cands: Vec<Candidate>, now_ms: i64, active_minutes: i64, stale_days: i64) -> Vec<WorktreeView> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.run_workers<WorktreeView>(cands.len(), |i: u64| -> WorktreeView {
+        scan_candidate(cands[i].clone(), now_ms, active_minutes, stale_days)
+    })
+}
+
+/// Scans every candidate concurrently like `scan_all_parallel`, additionally sending a `()`
+/// token on `tick` after each worker finishes so a caller can show live done/total progress
+/// without blocking the scan on the redraw. `tick` is borrowed: pair with a scoped `fork` so
+/// the caller can keep receiving on its own handle while this runs, then join before it ends.
+pub fn scan_all_parallel_progress(cands: Vec<Candidate>, now_ms: i64, active_minutes: i64, stale_days: i64, tick: std.sync.Channel<()>) -> Vec<WorktreeView> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.run_workers<WorktreeView>(cands.len(), |i: u64| -> WorktreeView {
+        let v: WorktreeView = scan_candidate(cands[i].clone(), now_ms, active_minutes, stale_days)
+        let _ = tick.try_send(())
+        v
+    })
+}
+
+priv fn apply_prune(cands: Vec<Candidate>, all: bool, now_ms: i64, max_age_days: i64) -> (Vec<Candidate>, u64, u64) {
+    if all { return (cands.clone(), 0u64, 0u64) }
+    let pr: PruneResult = prune_candidates(cands, now_ms, max_age_days)
+    (pr.kept, pr.pruned_missing, pr.pruned_idle)
+}
+
 /// Scans every candidate worktree (optionally filtered by project substring) and builds the doc.
+/// Candidates with a missing path or idle longer than `cfg.radar_prune_days` are pruned before
+/// the git scan unless `all` is true.
 pub fn build(
     cfg: hemogram.config.Config,
     oc: hemogram.opencode.OcData,
     en: hemogram.engram.EngData,
     ctx: hemogram.core.Ctx,
     claims: Vec<hemogram.claims.Claim>,
+    all: bool,
 ) -> RadarDoc needs { std.sys.Fs, std.sys.Clock } {
-    let cands: Vec<Candidate> = filter_candidates(candidates(oc, en), ctx.filter.clone())
+    let checked: Vec<Candidate> = filter_candidates(candidates(oc, en), ctx.filter.clone())
+    populate_exists(mut checked)
+    let (scan_list, pruned_missing, pruned_idle) = apply_prune(checked, all, ctx.now_ms, cfg.radar_prune_days)
     let wts: Vec<WorktreeView> = []
-    for c in cands {
+    for c in scan_list {
         wts.push(scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
     }
-    finish(cfg, ctx, claims, mut wts)
+    finish(cfg, ctx, claims, mut wts, pruned_missing, pruned_idle)
+}
+
+/// Same as `build`, but scans the surviving candidates concurrently (`scan_all_parallel`).
+/// `std.tasks.PoolTasks` may only be provided at an entry point, so this needs `Tasks` from
+/// its caller; used by the MCP tools where there is no CLI spinner to step candidate by
+/// candidate. Output is identical to `build` since `finish` sorts the result either way.
+pub fn build_concurrent(
+    cfg: hemogram.config.Config,
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    ctx: hemogram.core.Ctx,
+    claims: Vec<hemogram.claims.Claim>,
+    all: bool,
+) -> RadarDoc needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let checked: Vec<Candidate> = filter_candidates(candidates(oc, en), ctx.filter)
+    populate_exists(mut checked)
+    let (scan_list, pruned_missing, pruned_idle) = apply_prune(checked, all, ctx.now_ms, cfg.radar_prune_days)
+    let wts: Vec<WorktreeView> = scan_all_parallel(scan_list, ctx.now_ms, cfg.active_minutes, cfg.stale_days)
+    finish(cfg, ctx, claims, mut wts, pruned_missing, pruned_idle)
 }
 
 /// Attaches active claims, sorts the scanned worktrees and derives findings and counters.
@@ -294,6 +404,8 @@ pub fn finish(
     ctx: hemogram.core.Ctx,
     claims: Vec<hemogram.claims.Claim>,
     mut wts: Vec<WorktreeView>,
+    pruned_missing: u64,
+    pruned_idle: u64,
 ) -> RadarDoc needs { std.sys.Clock } {
     let filter: str = hemogram.util.lower(ctx.filter)
     for i in 0..wts.len() {
@@ -328,6 +440,8 @@ pub fn finish(
         active: n_active,
         dirty: n_dirty,
         stale: n_stale,
+        pruned_missing,
+        pruned_idle,
     }
 }
 
@@ -401,4 +515,295 @@ test "findings report overlaps and duplicate task keys within a project" {
     }
     assert overlaps == 2
     assert same == 1
+}
+
+priv fn cand(path: str, last_ms: i64, exists: bool) -> Candidate {
+    let e: Existence = if exists { Existence.Exists } else { Existence.Missing }
+    Candidate { path: path.clone(), base: "", project: "apps", task: "t", last_ms, agent: "", runtime: "opencode", exists: e }
+}
+
+test "prune_candidates drops candidates whose path no longer exists" {
+    let now: i64 = 1_000_000_000_000i64
+    let cs: Vec<Candidate> = [cand("/a", now, true), cand("/missing", now, false)]
+    let pr: PruneResult = prune_candidates(cs, now, 90i64)
+    assert pr.kept.len() == 1
+    assert pr.kept[0].path == "/a"
+    assert pr.pruned_missing == 1
+    assert pr.pruned_idle == 0
+}
+
+test "prune_candidates keeps a candidate whose existence is unknown" {
+    let now: i64 = 1_000_000_000_000i64
+    let unknown: Candidate = Candidate { path: "/weird".clone(), base: "".clone(), project: "apps".clone(), task: "t".clone(), last_ms: now, agent: "".clone(), runtime: "opencode".clone(), exists: Existence.Unknown }
+    let pr: PruneResult = prune_candidates([unknown], now, 90i64)
+    assert pr.kept.len() == 1
+    assert pr.kept[0].path == "/weird"
+    assert pr.pruned_missing == 0
+    assert pr.pruned_idle == 0
+}
+
+test "prune_candidates drops candidates idle longer than max_age_days" {
+    let day_ms: i64 = 86_400_000i64
+    let now: i64 = 1_000_000_000_000i64
+    let fresh: Candidate = cand("/fresh", now - 10i64 * day_ms, true)
+    let old: Candidate = cand("/old", now - 91i64 * day_ms, true)
+    let never: Candidate = cand("/never", 0i64, true)
+    let pr: PruneResult = prune_candidates([fresh, old, never], now, 90i64)
+    assert pr.kept.len() == 1
+    assert pr.kept[0].path == "/fresh"
+    assert pr.pruned_missing == 0
+    assert pr.pruned_idle == 2
+}
+
+test "prune_candidates keeps a candidate idle for exactly max_age_days (strict >)" {
+    let day_ms: i64 = 86_400_000i64
+    let now: i64 = 1_000_000_000_000i64
+    let exactly: Candidate = cand("/exactly", now - 90i64 * day_ms, true)
+    let pr: PruneResult = prune_candidates([exactly], now, 90i64)
+    assert pr.kept.len() == 1
+    assert pr.kept[0].path == "/exactly"
+    assert pr.pruned_idle == 0
+}
+
+test "prune_candidates keeps candidates inside the window and preserves order" {
+    let day_ms: i64 = 86_400_000i64
+    let now: i64 = 1_000_000_000_000i64
+    let cs: Vec<Candidate> = [
+        cand("/a", now - 1i64 * day_ms, true),
+        cand("/b", now - 89i64 * day_ms, true),
+        cand("/c", now - 95i64 * day_ms, true),
+        cand("/d", now - 2i64 * day_ms, true),
+    ]
+    let pr: PruneResult = prune_candidates(cs, now, 90i64)
+    assert pr.kept.len() == 3
+    assert pr.kept[0].path == "/a"
+    assert pr.kept[1].path == "/b"
+    assert pr.kept[2].path == "/d"
+    assert pr.pruned_idle == 1
+}
+
+test "build prunes missing or idle candidates unless all is true" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-build")?
+        let fresh_path: str = "${tmp.path()}/fresh"
+        let idle_path: str = "${tmp.path()}/idle"
+        let made1: bool = try { std.sys.Fs.make_dir_all(fresh_path)?; true } catch { std.sys.IoError { .. } => false }
+        let made2: bool = try { std.sys.Fs.make_dir_all(idle_path)?; true } catch { std.sys.IoError { .. } => false }
+        assert made1 && made2
+        let day_ms: i64 = 86_400_000i64
+        let now: i64 = 1_000_000_000_000i64
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "a", title: "t", agent: "thor", model: "m", base: fresh_path.clone(), directory: fresh_path.clone(), task: "fresh-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 1i64 * day_ms, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "t", agent: "thor", model: "m", base: idle_path.clone(), directory: idle_path.clone(), task: "idle-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 95i64 * day_ms, is_child: false, automated: false },
+            ],
+            todos: [],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0, memories: [], due: 0, sessions: [] }
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now, "2026-12-23 00:00:00", "2026-12-23", "2026-12-23 00:00", "", 10u64)
+        provide { std.sys.Clock.Fixed } {
+            let pruned_doc: hemogram.radar.RadarDoc = build(cfg, oc, en, ctx, [], false)
+            assert pruned_doc.worktrees.len() == 1u64
+            assert pruned_doc.worktrees[0].task == "fresh-task"
+            assert pruned_doc.pruned_idle == 1u64
+            assert pruned_doc.pruned_missing == 0u64
+
+            let all_doc: hemogram.radar.RadarDoc = build(cfg, oc, en, ctx, [], true)
+            assert all_doc.worktrees.len() == 2u64
+            assert all_doc.pruned_idle == 0u64
+            assert all_doc.pruned_missing == 0u64
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "build_concurrent matches build byte-for-byte on a fixed fixture" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-build-concurrent")?
+        let fresh_path: str = "${tmp.path()}/fresh"
+        let made: bool = try { std.sys.Fs.make_dir_all(fresh_path)?; true } catch { std.sys.IoError { .. } => false }
+        assert made
+        let now: i64 = 1_000_000_000_000i64
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "a", title: "t", agent: "thor", model: "m", base: fresh_path.clone(), directory: fresh_path.clone(), task: "fresh-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 1_000i64, is_child: false, automated: false },
+            ],
+            todos: [],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0, memories: [], due: 0, sessions: [] }
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now, "2026-12-23 00:00:00", "2026-12-23", "2026-12-23 00:00", "", 10u64)
+        provide { std.sys.Clock.Fixed } {
+            let serial: hemogram.radar.RadarDoc = build(cfg, oc, en, ctx, [], false)
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                let concurrent: hemogram.radar.RadarDoc = build_concurrent(cfg, oc, en, ctx, [], false)
+                assert std.json.encode<hemogram.radar.RadarDoc>(concurrent) == std.json.encode<hemogram.radar.RadarDoc>(serial)
+            }
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+priv fn run_git(move args: Vec<str>, dir: str) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    cmd.args = args
+    cmd.cwd = dir.clone()
+    try { std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+}
+
+test "scan_all_parallel matches the serial scan on a mixed batch: a dirty git repo, a missing path and a plain dir" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-parallel-mixed")?
+        let repo_path: str = "${tmp.path()}/repo"
+        let plain_path: str = "${tmp.path()}/plain"
+        let missing_path: str = "${tmp.path()}/missing"
+        let made1: bool = try { std.sys.Fs.make_dir_all(repo_path)?; true } catch { std.sys.IoError { .. } => false }
+        let made2: bool = try { std.sys.Fs.make_dir_all(plain_path)?; true } catch { std.sys.IoError { .. } => false }
+        assert made1 && made2
+        assert run_git(move ["init".clone(), "-q".clone(), "-b".clone(), "main".clone()], repo_path)
+        assert run_git(move ["config".clone(), "user.email".clone(), "test@example.com".clone()], repo_path)
+        assert run_git(move ["config".clone(), "user.name".clone(), "test".clone()], repo_path)
+        let committed: bool = try { std.sys.Fs.write("${repo_path}/README.md", std.bytes.of_str("hello\n"))?; true } catch { std.sys.IoError { .. } => false }
+        assert committed
+        assert run_git(move ["add".clone(), "README.md".clone()], repo_path)
+        assert run_git(move ["commit".clone(), "-q".clone(), "-m".clone(), "init".clone()], repo_path)
+        let dirtied: bool = try { std.sys.Fs.write("${repo_path}/README.md", std.bytes.of_str("hello again\n"))?; true } catch { std.sys.IoError { .. } => false }
+        assert dirtied
+
+        let cands: Vec<Candidate> = [
+            Candidate { path: repo_path.clone(), base: "".clone(), project: "apps".clone(), task: "repo-task".clone(), last_ms: 1_000_000i64, agent: "".clone(), runtime: "opencode".clone(), exists: Existence.Exists },
+            Candidate { path: missing_path.clone(), base: "".clone(), project: "apps".clone(), task: "missing-task".clone(), last_ms: 1_000_001i64, agent: "".clone(), runtime: "opencode".clone(), exists: Existence.Missing },
+            Candidate { path: plain_path.clone(), base: "".clone(), project: "apps".clone(), task: "plain-task".clone(), last_ms: 1_000_002i64, agent: "".clone(), runtime: "opencode".clone(), exists: Existence.Exists },
+        ]
+        provide { std.sys.Clock.Fixed } {
+            let serial: Vec<WorktreeView> = []
+            for c in cands.clone() { serial.push(scan_candidate(c, 2_000_000i64, 120i64, 14i64)) }
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                let parallel: Vec<WorktreeView> = scan_all_parallel(cands, 2_000_000i64, 120i64, 14i64)
+                assert parallel.len() == serial.len()
+                for i in 0..serial.len() {
+                    assert std.json.encode<WorktreeView>(parallel[i]) == std.json.encode<WorktreeView>(serial[i])
+                }
+            }
+            assert serial[0].dirty == 1u64
+            assert serial[0].git_error.is_empty()
+            assert serial[1].git_error == "path missing".clone()
+            assert serial[2].git_error == "not a git worktree".clone()
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "scan_all_parallel matches the serial scan byte-for-byte on a fixed fixture" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-parallel")?
+        let paths: Vec<str> = []
+        for i in 0..8u64 {
+            let p: str = "${tmp.path()}/w${i}"
+            let made: bool = try { std.sys.Fs.make_dir_all(p)?; true } catch { std.sys.IoError { .. } => false }
+            assert made
+            paths.push(p)
+        }
+        let cands: Vec<Candidate> = []
+        for i in 0..paths.len() {
+            cands.push(Candidate { path: paths[i].clone(), base: "", project: "apps", task: "task${i}", last_ms: 1_000_000i64 + i.to_i64(), agent: "", runtime: "opencode", exists: Existence.Exists })
+        }
+        provide { std.sys.Clock.Fixed } {
+            let serial: Vec<WorktreeView> = []
+            for c in cands.clone() { serial.push(scan_candidate(c, 2_000_000i64, 120i64, 14i64)) }
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                let parallel: Vec<WorktreeView> = scan_all_parallel(cands, 2_000_000i64, 120i64, 14i64)
+                assert parallel.len() == serial.len()
+                for i in 0..serial.len() {
+                    assert std.json.encode<WorktreeView>(parallel[i]) == std.json.encode<WorktreeView>(serial[i])
+                }
+            }
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "scan_all_parallel_progress matches the serial scan and ticks once per candidate" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-parallel-progress")?
+        let paths: Vec<str> = []
+        for i in 0..8u64 {
+            let p: str = "${tmp.path()}/w${i}"
+            let made: bool = try { std.sys.Fs.make_dir_all(p)?; true } catch { std.sys.IoError { .. } => false }
+            assert made
+            paths.push(p)
+        }
+        let cands: Vec<Candidate> = []
+        for i in 0..paths.len() {
+            cands.push(Candidate { path: paths[i].clone(), base: "", project: "apps", task: "task${i}", last_ms: 1_000_000i64 + i.to_i64(), agent: "", runtime: "opencode", exists: Existence.Exists })
+        }
+        provide { std.sys.Clock.Fixed } {
+            let serial: Vec<WorktreeView> = []
+            for c in cands.clone() { serial.push(scan_candidate(c, 2_000_000i64, 120i64, 14i64)) }
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                let tick: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+                let parallel: Vec<WorktreeView> = scan_all_parallel_progress(cands, 2_000_000i64, 120i64, 14i64, tick)
+                assert parallel.len() == serial.len()
+                for i in 0..serial.len() {
+                    assert std.json.encode<WorktreeView>(parallel[i]) == std.json.encode<WorktreeView>(serial[i])
+                }
+                let drained: Vec<()> = []
+                let ticks: u64 = std.sync.Channel.drain<()>(tick, mut drained)
+                assert ticks == 8u64
+                std.sync.Channel.release<()>(move tick)
+            }
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "populate_exists marks real and missing paths" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-radar")?
+        let real: str = "${tmp.path()}/here"
+        let made: bool = try {
+            std.sys.Fs.make_dir_all(real)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        let cs: Vec<Candidate> = [cand(real, 1i64, false), cand("${tmp.path()}/gone", 1i64, false)]
+        populate_exists(mut cs)
+        assert cs[0].exists is .Exists
+        assert cs[1].exists is .Missing
+        let closed: bool = try {
+            tmp.close()?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "populate_exists marks a stat failure as unknown rather than missing" {
+    provide { std.sim.Disk = std.sim.SimDisk(), std.sys.Fs = std.sys.SimFs } {
+        std.sim.Disk.faults(std.sim.SimFsFaults {
+            eio_at: 0u64,
+            space: 0u64,
+            eintr_mask: 0u64,
+            read_eio_at: 0u64,
+            meta_eio_at: 1u64,
+            short_write_at: 0u64,
+            drop_dirty_on_sync_eio: false,
+            ordered_volatile: false,
+            subsector_tear: false,
+        })
+        let cs: Vec<Candidate> = [cand("/whatever", 1i64, false)]
+        populate_exists(mut cs)
+        assert cs[0].exists is .Unknown
+    }
 }

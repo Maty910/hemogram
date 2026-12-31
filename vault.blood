@@ -19,11 +19,19 @@ pub struct VTask {
     pub tags: str,
 }
 
+pub struct Transcript {
+    pub rel: str,
+    pub title: str,
+    pub date: str,
+    pub mtime_ms: i64,
+}
+
 pub struct VaultData {
     pub ok: bool,
     pub error: str,
     pub notes: Vec<Note>,
     pub tasks: Vec<VTask>,
+    pub transcripts: Vec<Transcript>,
 }
 
 pub struct Parsed {
@@ -35,6 +43,11 @@ pub struct Parsed {
 pub fn note_title(rel: str) -> str {
     let name: str = hemogram.util.basename(rel)
     if name.ends_with(".md") { name[0..name.len() - 3].clone() } else { name.clone() }
+}
+
+/// Title of a Hex voice transcript: the file name without `.transcript.md`.
+pub fn transcript_title(name: str) -> str {
+    if name.ends_with(".transcript.md") { name[0..name.len() - 14].clone() } else { name.clone() }
 }
 
 /// True when `rel` lives under the configured daily-notes folder.
@@ -110,57 +123,126 @@ pub fn parse_note(rel: str, text: str, mtime_ms: i64, daily_folder: str) -> Pars
 struct RelFile {
     rel: str,
     mtime_ms: i64,
+    size: u64,
 }
 
-priv fn walk(base: str, rel: str) -> Vec<RelFile> needs { std.sys.Fs } {
+struct Walked {
+    notes: Vec<RelFile>,
+    transcripts: Vec<RelFile>,
+}
+
+priv fn stat_of(path: str) -> (i64, u64) needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.lstat(path)?
+        (st.modified.ns / 1_000_000i64, st.len)
+    } catch { std.sys.IoError { .. } => (0i64, 0u64) }
+}
+
+priv fn walk(base: str, rel: str) -> Walked needs { std.sys.Fs } {
     let here: str = if rel.is_empty() { base.clone() } else { "${base}/${rel}" }
     let listing: Option<Vec<std.sys.DirEntry>> = (try std.sys.Fs.list(here)).ok()
-    let out: Vec<RelFile> = []
+    let notes: Vec<RelFile> = []
+    let transcripts: Vec<RelFile> = []
     if listing is .Some(entries) {
         for e in entries {
             let child_rel: str = if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }
             if e.kind == std.sys.FileKind.Dir {
                 if e.name.starts_with(".") { continue }
                 if e.name == "node_modules" { continue }
-                let sub: Vec<RelFile> = walk(base, child_rel)
-                for f in move sub { out.push(f) }
+                let sub: Walked = walk(base, child_rel)
+                for f in move sub.notes { notes.push(f) }
+                for f in move sub.transcripts { transcripts.push(f) }
             } else if e.kind == std.sys.FileKind.File {
                 if !e.name.ends_with(".md") { continue }
-                if e.name.ends_with(".transcript.md") { continue }
                 let path: str = "${base}/${child_rel}"
-                let mtime_ms: i64 = try {
-                    let st = std.sys.Fs.lstat(path)?
-                    st.modified.ns / 1_000_000i64
-                } catch { std.sys.IoError { .. } => 0i64 }
-                out.push(RelFile { rel: child_rel, mtime_ms })
+                let (mtime_ms, size) = stat_of(path)
+                if e.name.ends_with(".transcript.md") {
+                    transcripts.push(RelFile { rel: child_rel, mtime_ms, size })
+                } else {
+                    notes.push(RelFile { rel: child_rel, mtime_ms, size })
+                }
             }
         }
     }
-    out
+    Walked { notes, transcripts }
 }
 
 fn failed(msg: str) -> VaultData {
-    VaultData { ok: false, error: msg.clone(), notes: [], tasks: [] }
+    VaultData { ok: false, error: msg.clone(), notes: [], tasks: [], transcripts: [] }
 }
 
-/// Scans the configured Obsidian vault. Missing or unset vaults return `ok: false`.
+/// Scans the configured Obsidian vault. Missing or unset vaults return `ok: false`. Hex voice
+/// transcripts (`*.transcript.md`) are only ever listed as metadata (file name + modified time);
+/// their body is never read.
 pub fn load(cfg: hemogram.config.Config) -> VaultData needs { std.sys.Fs } {
     if cfg.vault.is_empty() { return failed("no vault configured") }
     let exists: bool = try { std.sys.Fs.exists(cfg.vault)? } catch { std.sys.IoError { .. } => false }
     if !exists { return failed("not found: ${cfg.vault}") }
-    let files: Vec<RelFile> = walk(cfg.vault, "")
+    let walked: Walked = walk(cfg.vault, "")
+
+    let cache_path: str = hemogram.vault_cache.file_path(cfg)
+    let cached: Vec<hemogram.vault_cache.CachedNote> = if cfg.vault_cache {
+        match hemogram.vault_cache.load(cache_path, cfg.vault) {
+            .Some(f) => f.notes,
+            .None => [],
+        }
+    } else { [] }
+    let file_stats: Vec<hemogram.vault_cache.FileStat> = []
+    for f in walked.notes {
+        file_stats.push(hemogram.vault_cache.FileStat { rel: f.rel.clone(), mtime_ms: f.mtime_ms, size: f.size })
+    }
+    let items: Vec<hemogram.vault_cache.PlanItem> = hemogram.vault_cache.plan(file_stats, cached)
+
     let notes: Vec<Note> = []
     let tasks: Vec<VTask> = []
-    for f in files {
-        let path: str = "${cfg.vault}/${f.rel}"
-        let text: Option<str> = (try std.sys.Fs.read_text(path)).ok()
-        if text is .Some(t) {
-            let parsed: Parsed = parse_note(f.rel, t, f.mtime_ms, cfg.daily_folder)
-            for task in move parsed.tasks { tasks.push(task) }
-            notes.push(parsed.note)
+    let fresh: Vec<hemogram.vault_cache.CachedNote> = []
+    for item in items {
+        match item {
+            .Reuse { note: cn } => {
+                let open: u64 = 0
+                for ct in cn.tasks {
+                    tasks.push(VTask { text: ct.text.clone(), note: cn.rel.clone(), date: cn.date.clone(), tags: ct.tags.clone() })
+                    open += 1
+                }
+                notes.push(Note { rel: cn.rel.clone(), title: cn.title.clone(), date: cn.date.clone(), daily: cn.daily, open_tasks: open, mtime_ms: cn.mtime_ms })
+                fresh.push(cn.clone())
+            },
+            .Parse { file: f } => {
+                let path: str = "${cfg.vault}/${f.rel}"
+                let text: Option<str> = (try std.sys.Fs.read_text(path)).ok()
+                if text is .Some(t) {
+                    let parsed: Parsed = parse_note(f.rel, t, f.mtime_ms, cfg.daily_folder)
+                    let ctasks: Vec<hemogram.vault_cache.CachedTask> = []
+                    for task in parsed.tasks.clone() {
+                        ctasks.push(hemogram.vault_cache.CachedTask { text: task.text.clone(), tags: task.tags.clone() })
+                    }
+                    for task in move parsed.tasks { tasks.push(task) }
+                    fresh.push(hemogram.vault_cache.CachedNote {
+                        rel: f.rel.clone(), mtime_ms: f.mtime_ms, size: f.size,
+                        title: parsed.note.title.clone(), date: parsed.note.date.clone(), daily: parsed.note.daily,
+                        tasks: ctasks,
+                    })
+                    notes.push(parsed.note)
+                }
+            },
         }
     }
-    VaultData { ok: true, error: "", notes, tasks }
+    if cfg.vault_cache {
+        let _ = hemogram.vault_cache.save(cache_path, hemogram.vault_cache.CacheFile { version: hemogram.vault_cache.VERSION, vault: cfg.vault.clone(), notes: fresh })
+    }
+
+    let transcripts: Vec<Transcript> = []
+    for f in walked.transcripts {
+        let name: str = hemogram.util.basename(f.rel)
+        transcripts.push(Transcript {
+            rel: f.rel.clone(),
+            title: transcript_title(name),
+            date: hemogram.util.date_from_name(name),
+            mtime_ms: f.mtime_ms,
+        })
+    }
+
+    VaultData { ok: true, error: "", notes, tasks, transcripts }
 }
 
 test "checkbox lines and hashtags" {
@@ -193,4 +275,72 @@ test "non daily notes and transcripts skip" {
     assert is_daily("Daily Notes/2026-12-23.md", "Daily Notes")
     assert is_daily("x/Daily Notes/2026-12-23.md", "Daily Notes")
     assert !is_daily("Daily Notes-old/x.md", "Daily Notes")
+}
+
+test "transcript_title strips the suffix, not the date" {
+    assert transcript_title("2026-12-23 standup.transcript.md") == "2026-12-23 standup"
+    assert transcript_title("standup.md") == "standup.md"
+}
+
+priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+test "vault cache is a pure optimization: identical output on vs off" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-eq")?
+        let vault: str = tmp.path()
+        let made: bool = try { std.sys.Fs.make_dir_all("${vault}/apps")?; true } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert write("${vault}/notes.md", "- [ ] Root task\n")
+        assert write("${vault}/apps/sprint.md", "- [ ] Ship #release\n- [ ] Fix bug\n")
+        assert write("${vault}/apps/2026-12-23.md", "- [ ] Daily thing\n")
+        let cfg0: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        cfg0.vault = vault.clone()
+        cfg0.state_dir = "${vault}-state"
+        cfg0.vault_cache = false
+        let off: VaultData = load(cfg0)
+        cfg0.vault_cache = true
+        let warm1: VaultData = load(cfg0)
+        let warm2: VaultData = load(cfg0)
+        assert off.ok && warm1.ok && warm2.ok
+        assert off.notes.len() == warm1.notes.len()
+        assert off.notes.len() == warm2.notes.len()
+        for i in 0..off.notes.len() {
+            assert off.notes[i].rel == warm1.notes[i].rel
+            assert off.notes[i].rel == warm2.notes[i].rel
+        }
+        assert off.tasks.len() == warm1.tasks.len()
+        for i in 0..off.tasks.len() {
+            assert off.tasks[i].text == warm1.tasks[i].text
+            assert off.tasks[i].text == warm2.tasks[i].text
+            assert off.tasks[i].note == warm1.tasks[i].note
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "transcripts are listed as metadata only, body never read" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault")?
+        let vault: str = tmp.path()
+        let made: bool = try { std.sys.Fs.make_dir_all("${vault}/meeting-notes")?; true } catch { std.sys.IoError { .. } => false }
+        assert made
+        assert write("${vault}/meeting-notes/2026-12-23 standup.transcript.md", "- [ ] MARKER_SECRET_TASK\n")
+        assert write("${vault}/notes.md", "- [ ] Visible task\n")
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        cfg.vault = vault.clone()
+        cfg.vault_cache = false
+        let vd: VaultData = load(cfg)
+        assert vd.ok
+        assert vd.transcripts.len() == 1
+        assert vd.transcripts[0].title == "2026-12-23 standup"
+        assert vd.transcripts[0].date == "2026-12-23"
+        assert vd.tasks.len() == 1
+        assert vd.tasks[0].text == "Visible task"
+        for t in vd.tasks { assert !t.text.contains("MARKER_SECRET_TASK") }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
 }

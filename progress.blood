@@ -42,6 +42,51 @@ priv fn clear() needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_err_bytes("\r\u{1b}[2K")? } catch { std.sys.IoError { .. } => () }
 }
 
+priv const PROGRESS_BAR_WIDTH: u64 = 20u64
+
+/// Formats milliseconds as `"<secs>.<tenths>s"` under a minute, else `"<mins>m<secs>s"`.
+priv fn format_elapsed(elapsed_ms: i64) -> str {
+    let ms: i64 = if elapsed_ms < 0i64 { 0i64 } else { elapsed_ms }
+    let tenths: i64 = ms / 100i64
+    if tenths < 600i64 {
+        let secs: i64 = tenths / 10i64
+        let frac: i64 = tenths % 10i64
+        "${secs}.${frac}s"
+    } else {
+        let total_secs: i64 = tenths / 10i64
+        let mins: i64 = total_secs / 60i64
+        let secs: i64 = total_secs % 60i64
+        "${mins}m${secs}s"
+    }
+}
+
+/// Renders one done/total progress line for a counted parallel scan: a pulsing Blood-red
+/// marker, a violet-bracketed fill bar and the count, plus elapsed time. Pure and independent
+/// of terminal width so it is unit-testable without a real TTY.
+pub fn render_progress(done: u64, total: u64, elapsed_ms: i64, frame: u64, style: hemogram.style.Style) -> str {
+    let filled: u64 = if total == 0u64 {
+        PROGRESS_BAR_WIDTH
+    } else {
+        let f: u64 = (done * PROGRESS_BAR_WIDTH) / total
+        if f > PROGRESS_BAR_WIDTH { PROGRESS_BAR_WIDTH } else { f }
+    }
+    let bar: str = style.violet("[")
+    let i: u64 = 0u64
+    while i < filled {
+        bar.push(style.bold_red("█"))
+        i += 1u64
+    }
+    while i < PROGRESS_BAR_WIDTH {
+        bar.push(style.dim("░"))
+        i += 1u64
+    }
+    bar.push(style.violet("]"))
+    let pulse: str = if frame % 2u64 == 0u64 { style.bold_red("◆") } else { style.red("◇") }
+    let count: str = style.bold_violet("${done}/${total}")
+    let elapsed: str = style.dim(format_elapsed(elapsed_ms))
+    "  ${pulse} ${bar} ${count}  ${elapsed}"
+}
+
 /// Starts a spinner for `label` / `detail` when stderr is interactive; otherwise inactive.
 pub fn start(label: str, detail: str) -> Spinner needs { std.sys.Stdio, std.sys.Env } {
     let active: bool = enabled()
@@ -67,6 +112,19 @@ pub fn step(mut sp: Spinner, label: str, detail: str) needs { std.sys.Stdio } {
     emit(sp)
 }
 
+priv fn emit_scan(sp: Spinner, done: u64, total: u64, elapsed_ms: i64) needs { std.sys.Stdio } {
+    if !sp.active { return }
+    let out: str = "\r\u{1b}[2K${render_progress(done, total, elapsed_ms, sp.frame, sp.style)}"
+    let _ = try { std.sys.Stdio.write_err_bytes(out)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Advances the scan-progress frame counter and redraws the live done/total bar.
+pub fn step_scan(mut sp: Spinner, done: u64, total: u64, elapsed_ms: i64) needs { std.sys.Stdio } {
+    if !sp.active { return }
+    sp.frame += 1u64
+    emit_scan(sp, done, total, elapsed_ms)
+}
+
 /// Clears the spinner line, padding a few frames so quick commands still show visible feedback.
 pub fn finish(mut sp: Spinner) needs { std.sys.Stdio, std.sys.Clock } {
     if !sp.active { return }
@@ -76,6 +134,57 @@ pub fn finish(mut sp: Spinner) needs { std.sys.Stdio, std.sys.Clock } {
         emit(sp)
     }
     clear()
+}
+
+test "render_progress shows done/total, a filling bar and elapsed time" {
+    let plain: hemogram.style.Style = hemogram.style.Style.plain()
+    let empty: str = render_progress(0u64, 14u64, 0i64, 0u64, plain)
+    assert empty.contains("0/14")
+    assert empty.contains("░░░░░░░░░░░░░░░░░░░░")
+    assert !empty.contains("█")
+
+    let partial: str = render_progress(7u64, 14u64, 3_200i64, 1u64, plain)
+    assert partial.contains("7/14")
+    assert partial.contains("██████████")
+    assert partial.contains("░░░░░░░░░░")
+    assert partial.contains("3.2s")
+
+    let full: str = render_progress(14u64, 14u64, 61_000i64, 2u64, plain)
+    assert full.contains("14/14")
+    assert full.contains("████████████████████")
+    assert !full.contains("░")
+    assert full.contains("1m1s")
+}
+
+test "render_progress tolerates a zero total without dividing by zero" {
+    let plain: hemogram.style.Style = hemogram.style.Style.plain()
+    let line: str = render_progress(0u64, 0u64, 0i64, 0u64, plain)
+    assert line.contains("0/0")
+}
+
+test "render_progress strips to the same text whether colored or plain" {
+    let colored: str = render_progress(5u64, 10u64, 1_500i64, 3u64, hemogram.style.Style.colored())
+    let plain: str = render_progress(5u64, 10u64, 1_500i64, 3u64, hemogram.style.Style.plain())
+    assert hemogram.style.strip_ansi(colored) == plain
+}
+
+test "step_scan redraws the done/total line on a tty and stays silent off one" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.clear_stderr()
+        let sp: Spinner = start("scanning worktrees", "")
+        step_scan(mut sp, 3u64, 8u64, 400i64)
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert err.contains("3/8")
+        assert err.contains("\r")
+    }
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.set_tty(false)
+        std.sys.Stdio.Capture.clear_stderr()
+        let sp: Spinner = start("scanning worktrees", "")
+        step_scan(mut sp, 3u64, 8u64, 400i64)
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+    }
 }
 
 test "spinner draws frames on a tty and stays silent when stderr is not a tty" {
