@@ -332,6 +332,20 @@ test "Config.to_toml round-trips every scalar field plus roles and rules" {
     assert back.rules[0].keywords[0] == "DEV-"
 }
 
+test "Config.to_toml round-trips paths with quotes, backslashes and non-ASCII characters" {
+    let home: str = "/home/u"
+    let cfg: Config = default_config(home)
+    cfg.vault = "/home/u/Documents/\"My\" Vault\\backup"
+    cfg.opencode_db = "/home/u/café/数据库.db"
+    cfg.daily_folder = "Nota's \"Journal\"\\2026"
+
+    let text: str = cfg.to_toml()
+    let back: Config = apply_toml(move default_config(home), text)
+    assert back.vault == cfg.vault
+    assert back.opencode_db == cfg.opencode_db
+    assert back.daily_folder == cfg.daily_folder
+}
+
 test "Config.to_toml with no roles or rules omits those sections" {
     let cfg: Config = default_config("/home/u")
     let text: str = cfg.to_toml()
