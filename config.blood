@@ -447,6 +447,29 @@ test "Config.to_toml round-trips paths with quotes, backslashes and non-ASCII ch
     assert back.daily_folder == cfg.daily_folder
 }
 
+test "Config.to_toml round-trips non-bare project and role names" {
+    let home: str = "/home/u"
+    let cfg: Config = default_config(home)
+    cfg.roles.push(("thor", "build"))
+    cfg.roles.push(("my agent", "review"))
+    cfg.rules.push(ProjectRule { name: "web-app", folders: ["web-app/**", "\"quoted\" dir"], keywords: ["ticket's \"ref\""], include_transcripts: true })
+    cfg.rules.push(ProjectRule { name: "my.app", folders: [], keywords: [], include_transcripts: false })
+    cfg.rules.push(ProjectRule { name: "my app", folders: [], keywords: [], include_transcripts: false })
+
+    let text: str = cfg.to_toml()
+    let back: Config = apply_toml(move default_config(home), text)
+    assert back.role_of("thor") == "build"
+    assert back.role_of("my agent") == "review"
+    assert back.rules.len() == 3
+    assert back.rule_for("web-app") is .Some(_)
+    assert back.rules[0].folders[0] == "web-app/**"
+    assert back.rules[0].folders[1] == "\"quoted\" dir"
+    assert back.rules[0].keywords[0] == "ticket's \"ref\""
+    assert back.rules[0].include_transcripts
+    assert back.rule_for("my.app") is .Some(_)
+    assert back.rule_for("my app") is .Some(_)
+}
+
 test "Config.to_toml with no roles or rules omits those sections" {
     let cfg: Config = default_config("/home/u")
     let text: str = cfg.to_toml()
