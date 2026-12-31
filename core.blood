@@ -62,6 +62,40 @@ struct NoteAcc {
     view: hemogram.model.NoteView,
 }
 
+/// Opt-in meeting notes (Hex voice transcripts) for one project: metadata only, matched by
+/// folder only (keywords never apply to transcripts), gated on `rule.include_transcripts`.
+/// Shared by `build_resume` and `hemogram.focus`; each match carries its modified time so
+/// callers that rank across several projects (`hemogram.focus`) can sort by recency.
+pub fn matching_meetings(rule: Option<hemogram.config.ProjectRule>, project: str, transcripts: Vec<hemogram.vault.Transcript>) -> Vec<(i64, hemogram.model.MeetingView)> {
+    let out: Vec<(i64, hemogram.model.MeetingView)> = []
+    if rule is .Some(r) {
+        if r.include_transcripts {
+            for t in transcripts {
+                if hemogram.config.rule_matches_folder_only(r, t.rel) {
+                    out.push((t.mtime_ms, hemogram.model.MeetingView { project: project.clone(), title: t.title.clone(), date: t.date.clone() }))
+                }
+            }
+        }
+    }
+    out
+}
+
+test "matching_meetings is opt-in, folder-matched only, and carries mtime for ranking" {
+    let transcripts: Vec<hemogram.vault.Transcript> = [
+        hemogram.vault.Transcript { rel: "apps/meeting-notes/x.transcript.md", title: "x", date: "2026-12-23", mtime_ms: 10i64 },
+        hemogram.vault.Transcript { rel: "other-apps-archive/y.transcript.md", title: "y", date: "", mtime_ms: 5i64 },
+    ]
+    let off: hemogram.config.ProjectRule = hemogram.config.ProjectRule { name: "apps", folders: ["apps/**"], keywords: [], include_transcripts: false }
+    assert matching_meetings(.Some(off), "apps", transcripts).len() == 0
+    assert matching_meetings(.None, "apps", transcripts).len() == 0
+
+    let on: hemogram.config.ProjectRule = hemogram.config.ProjectRule { name: "apps", folders: ["apps/**"], keywords: [], include_transcripts: true }
+    let matches: Vec<(i64, hemogram.model.MeetingView)> = matching_meetings(.Some(on), "apps", transcripts)
+    assert matches.len() == 1
+    assert matches[0].0 == 10i64
+    assert matches[0].1.title == "x"
+}
+
 struct WtAcc {
     task: str,
     path: str,
@@ -324,16 +358,9 @@ priv fn project_resume(
     for a in dated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
     for a in undated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
 
-    // Opt-in meeting notes (Hex voice transcripts): metadata only, folder match only.
     let meetings: Vec<hemogram.model.MeetingView> = []
-    if cfg.rule_for(key) is .Some(rule) {
-        if rule.include_transcripts {
-            for t in vd.transcripts {
-                if hemogram.config.rule_matches_folder_only(rule, t.rel) {
-                    meetings.push(hemogram.model.MeetingView { project: key.clone(), title: t.title.clone(), date: t.date.clone() })
-                }
-            }
-        }
+    for pair in matching_meetings(cfg.rule_for(key), key, vd.transcripts) {
+        meetings.push(pair.1.clone())
     }
 
     let view: hemogram.model.ProjectResume = hemogram.model.ProjectResume {
