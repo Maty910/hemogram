@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Interactive setup wizard**: `hemogram init` runs a line-prompt wizard (OpenCode database, Engram database, Obsidian vault, state directory, an optional initial project rule, then a preview and confirmation) when both stdin and stdout are a terminal; `--yes` forces the existing non-interactive behavior, and `--opencode-db`/`--engram-db`/`--vault`/`--state-dir` work with or without it. An existing config is only overwritten after confirming, and is backed up first. On confirmation it also checks whether OpenCode already registers `hemogram` as an MCP server and prints the registration snippet otherwise. New `wizard.blood` (pure step machine) and `Config.to_toml`.
+
 ## 0.5.1 — 2026-12-30
 
 - **Toolchain**: moved to Blood **0.0.28** (`blood update` / `blood toolchain use`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.28`).
