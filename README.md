@@ -145,7 +145,7 @@ hemogram init                                                     # write a conf
 | `--brief` | `focus`: print the pack as plain Markdown for pasting or a session-start hook. |
 | `--agent A`, `--note TEXT`, `--ttl-minutes N`, `--force` | `claim` / `release`: who holds the lease, a short note, lease length (default from config: 240) and takeover of another agent's live claim. |
 
-Human CLI commands (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) show an inline braille loading spinner on **stderr** while reading sources and scanning worktrees, then clear it before printing output. It only activates when stderr is a TTY, so pipes, redirected output, `--json`/`--jsonl` pipelines and `hemogram mcp` stay clean; set `HEMOGRAM_NO_SPINNER=1` (or `TERM=dumb`) to disable it.
+Human CLI commands (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) show an inline braille loading spinner on **stderr** while reading sources, then clear it before printing output. `focus` and `worktrees` scan candidate worktrees concurrently and switch the spinner to a live done/total progress bar — a pulsing Blood-red marker, a violet-bracketed fill bar and elapsed time — driven by worker completions as they actually finish, not a fixed per-candidate step. It only activates when stderr is a TTY, so pipes, redirected output, `--json`/`--jsonl` pipelines and `hemogram mcp` stay clean; set `HEMOGRAM_NO_SPINNER=1` (or `TERM=dumb`) to disable it.
 
 **Pipe `--json` into `bjq`** (from the [Blood tool suite](https://blood-lang.org); `jq` works too):
 
