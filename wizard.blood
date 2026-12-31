@@ -1,0 +1,573 @@
+/// Pure decision core for `hemogram init`'s interactive setup wizard. This module never
+/// touches the terminal: `main.blood`'s `cmd_init` reads/writes stdio and drives this state
+/// machine one `Answer` at a time.
+namespace hemogram.wizard
+
+pub struct Detection {
+    pub opencode_db_exists: bool,
+    pub engram_db_exists: bool,
+    pub vault_guess: str,
+}
+
+@derive(Copy)
+pub enum Step {
+    OpencodeDb,
+    EngramDb,
+    Vault,
+    StateDir,
+    ProjectRule,
+    Overwrite,
+    Preview,
+    Done,
+    Cancelled,
+}
+
+pub enum Answer {
+    Value { text: str },
+    Skip,
+    Confirm { yes: bool },
+    Abort,
+}
+
+pub struct WizardState {
+    pub step: Step,
+    pub error: str,
+    pub home: str,
+    pub config_path: str,
+    pub config_exists: bool,
+    pub opencode_db: str,
+    pub engram_db: str,
+    pub vault: str,
+    pub state_dir: str,
+    pub rule_name: str,
+    pub rule_folders: Vec<str>,
+    pub rule_keywords: Vec<str>,
+    pub overwrite_confirmed: bool,
+}
+
+/// Best-effort detection used to prefill the wizard: whether the default database paths exist,
+/// and the same vault guess `hemogram.config.detect_vault` would make.
+pub fn detect(cfg: hemogram.config.Config) -> Detection needs { std.sys.Fs } {
+    let opencode_db_exists: bool = try { std.sys.Fs.exists(cfg.opencode_db)? } catch { std.sys.IoError { .. } => false }
+    let engram_db_exists: bool = try { std.sys.Fs.exists(cfg.engram_db)? } catch { std.sys.IoError { .. } => false }
+    let vault_guess: str = if !cfg.vault.is_empty() {
+        cfg.vault.clone()
+    } else {
+        hemogram.config.detect_vault(cfg.home) ?? ""
+    }
+    Detection { opencode_db_exists, engram_db_exists, vault_guess }
+}
+
+/// Starting state: the first step is always `OpencodeDb`, prefilled from `cfg` and `detection`.
+pub fn initial_state(cfg: hemogram.config.Config, detection: Detection, config_exists: bool) -> WizardState {
+    WizardState {
+        step: Step.OpencodeDb,
+        error: "",
+        home: cfg.home.clone(),
+        config_path: cfg.config_path.clone(),
+        config_exists,
+        opencode_db: cfg.opencode_db.clone(),
+        engram_db: cfg.engram_db.clone(),
+        vault: detection.vault_guess.clone(),
+        state_dir: cfg.state_dir.clone(),
+        rule_name: "",
+        rule_folders: [],
+        rule_keywords: [],
+        overwrite_confirmed: false,
+    }
+}
+
+/// Applies non-empty CLI value flags onto `cfg`, leaving fields the caller didn't set untouched.
+pub fn apply_overrides(
+    move cfg: hemogram.config.Config,
+    opencode_db: str,
+    engram_db: str,
+    vault: str,
+    state_dir: str,
+) -> hemogram.config.Config {
+    if !opencode_db.is_empty() { cfg.opencode_db = opencode_db.clone() }
+    if !engram_db.is_empty() { cfg.engram_db = engram_db.clone() }
+    if !vault.is_empty() { cfg.vault = vault.clone() }
+    if !state_dir.is_empty() { cfg.state_dir = state_dir.clone() }
+    cfg
+}
+
+priv fn check_opencode_db(home: str, path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "opencode_db path is required" }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return "no such file: ${path}" }
+    let cfg: hemogram.config.Config = hemogram.config.default_config(home)
+    cfg.opencode_db = path.clone()
+    let data: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+    if !data.ok { return data.error.clone() }
+    ""
+}
+
+priv fn check_engram_db(home: str, path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "engram_db path is required" }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return "no such file: ${path}" }
+    let cfg: hemogram.config.Config = hemogram.config.default_config(home)
+    cfg.engram_db = path.clone()
+    let data: hemogram.engram.EngData = hemogram.engram.load(cfg, "")
+    if !data.ok { return data.error.clone() }
+    ""
+}
+
+priv fn check_vault(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return "no such directory: ${path}" }
+    ""
+}
+
+priv fn check_state_dir(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "state_dir path is required" }
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if exists {
+        let is_dir: bool = (try std.sys.Fs.list(path)).is_ok()
+        if !is_dir { return "not a directory: ${path}" }
+    }
+    ""
+}
+
+priv fn next_after_rule(state: WizardState) -> Step {
+    if state.config_exists { Step.Overwrite } else { Step.Preview }
+}
+
+priv fn split_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let t: str = std.text.trim(part)
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn advance_opencode_db(move state: WizardState, answer: Answer) -> WizardState needs { std.sys.Fs } {
+    match answer {
+        Answer.Skip => { state.step = Step.EngramDb; state.error = ""; state },
+        Answer.Value { text } => {
+            let err: str = check_opencode_db(state.home, text)
+            if !err.is_empty() {
+                state.error = err
+                return state
+            }
+            state.opencode_db = text.clone()
+            state.error = ""
+            state.step = Step.EngramDb
+            state
+        },
+        _ => { state.error = "expected a path, or press enter to keep the current value"; state },
+    }
+}
+
+priv fn advance_engram_db(move state: WizardState, answer: Answer) -> WizardState needs { std.sys.Fs } {
+    match answer {
+        Answer.Skip => { state.step = Step.Vault; state.error = ""; state },
+        Answer.Value { text } => {
+            let err: str = check_engram_db(state.home, text)
+            if !err.is_empty() {
+                state.error = err
+                return state
+            }
+            state.engram_db = text.clone()
+            state.error = ""
+            state.step = Step.Vault
+            state
+        },
+        _ => { state.error = "expected a path, or press enter to keep the current value"; state },
+    }
+}
+
+priv fn advance_vault(move state: WizardState, answer: Answer) -> WizardState needs { std.sys.Fs } {
+    match answer {
+        Answer.Skip => { state.step = Step.StateDir; state.error = ""; state },
+        Answer.Value { text } => {
+            let err: str = check_vault(text)
+            if !err.is_empty() {
+                state.error = err
+                return state
+            }
+            state.vault = text.clone()
+            state.error = ""
+            state.step = Step.StateDir
+            state
+        },
+        _ => { state.error = "expected a path, or press enter to skip the vault"; state },
+    }
+}
+
+priv fn advance_state_dir(move state: WizardState, answer: Answer) -> WizardState needs { std.sys.Fs } {
+    match answer {
+        Answer.Skip => { state.step = Step.ProjectRule; state.error = ""; state },
+        Answer.Value { text } => {
+            let err: str = check_state_dir(text)
+            if !err.is_empty() {
+                state.error = err
+                return state
+            }
+            state.state_dir = text.clone()
+            state.error = ""
+            state.step = Step.ProjectRule
+            state
+        },
+        _ => { state.error = "expected a path, or press enter to keep the current value"; state },
+    }
+}
+
+priv fn advance_project_rule(move state: WizardState, answer: Answer) -> WizardState {
+    match answer {
+        Answer.Skip => { state.step = next_after_rule(state); state.error = ""; state },
+        Answer.Value { text } => {
+            let parts: Vec<str> = text.split("|")
+            let name_raw: str = if parts.len() > 0 { parts[0].clone() } else { "" }
+            let folders_raw: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+            let keywords_raw: str = if parts.len() > 2 { parts[2].clone() } else { "" }
+            let name: str = std.text.trim(name_raw)
+            if name.is_empty() {
+                state.error = "project rule name is required (or press enter to skip)"
+                return state
+            }
+            state.rule_name = name
+            state.rule_folders = split_csv(folders_raw)
+            state.rule_keywords = split_csv(keywords_raw)
+            state.error = ""
+            state.step = next_after_rule(state)
+            state
+        },
+        _ => { state.error = "expected name|folders|keywords, or press enter to skip"; state },
+    }
+}
+
+priv fn advance_overwrite(move state: WizardState, answer: Answer) -> WizardState {
+    match answer {
+        Answer.Confirm { yes } => {
+            if yes {
+                state.overwrite_confirmed = true
+                state.error = ""
+                state.step = Step.Preview
+            } else {
+                state.error = ""
+                state.step = Step.Cancelled
+            }
+            state
+        },
+        _ => { state.error = "type y to back up and overwrite, or n to cancel"; state },
+    }
+}
+
+priv fn advance_preview(move state: WizardState, answer: Answer) -> WizardState {
+    match answer {
+        Answer.Confirm { yes } => {
+            if yes {
+                state.error = ""
+                state.step = Step.Done
+            } else {
+                state.error = ""
+                state.step = Step.Cancelled
+            }
+            state
+        },
+        _ => { state.error = "type y to write this config, or n to cancel"; state },
+    }
+}
+
+/// Advances the wizard by one `Answer`. `Abort` cancels unconditionally from any step; an
+/// invalid answer for the current step leaves `state.step` unchanged with `state.error` set.
+pub fn advance(move state: WizardState, answer: Answer) -> WizardState needs { std.sys.Fs } {
+    if answer is Answer.Abort {
+        state.step = Step.Cancelled
+        state.error = ""
+        return state
+    }
+    match state.step {
+        Step.OpencodeDb => advance_opencode_db(move state, answer),
+        Step.EngramDb => advance_engram_db(move state, answer),
+        Step.Vault => advance_vault(move state, answer),
+        Step.StateDir => advance_state_dir(move state, answer),
+        Step.ProjectRule => advance_project_rule(move state, answer),
+        Step.Overwrite => advance_overwrite(move state, answer),
+        Step.Preview => advance_preview(move state, answer),
+        Step.Done => state,
+        Step.Cancelled => state,
+    }
+}
+
+/// The `Config` the wizard would write: defaults for `state.home`, overridden by every answered
+/// field, plus the one optional project rule when a name was given.
+pub fn build_config(state: WizardState) -> hemogram.config.Config {
+    let cfg: hemogram.config.Config = hemogram.config.default_config(state.home)
+    cfg.opencode_db = state.opencode_db.clone()
+    cfg.engram_db = state.engram_db.clone()
+    cfg.vault = state.vault.clone()
+    cfg.state_dir = state.state_dir.clone()
+    cfg.config_path = state.config_path.clone()
+    if !state.rule_name.is_empty() {
+        cfg.rules.push(hemogram.config.ProjectRule {
+            name: hemogram.util.lower(state.rule_name),
+            folders: state.rule_folders.clone(),
+            keywords: state.rule_keywords.clone(),
+            include_transcripts: false,
+        })
+    }
+    cfg
+}
+
+/// The TOML text the wizard would write for `state`. Always equal to what `cmd_init` writes on
+/// confirmation: both go through `build_config` and `Config.to_toml`.
+pub fn render_preview(state: WizardState) -> str {
+    build_config(state).to_toml()
+}
+
+/// Deterministic backup path for an existing config about to be overwritten. `suffix` is
+/// supplied by the caller (a timestamp in real use) so this stays pure and testable.
+pub fn backup_path(path: str, suffix: str) -> str {
+    "${path}.bak-${suffix}"
+}
+
+priv fn mcp_registered_strict(bytes: Vec<u8>) -> bool fails { std.json.Bad } {
+    let root: std.json.Cursor = std.json.Cursor.new(bytes)
+    if root.kind()? != std.json.Kind.Object { return false }
+    let .Some(mcp) = root.get_field("mcp")? else { return false }
+    if mcp.kind()? != std.json.Kind.Object { return false }
+    let .Some(servers) = mcp.get_field("servers")? else { return false }
+    if servers.kind()? != std.json.Kind.Object { return false }
+    let .Some(srv) = servers.get_field("hemogram")? else { return false }
+    srv.kind()? == std.json.Kind.Object
+}
+
+/// True when `text` (the contents of an OpenCode config file) registers an MCP server named
+/// `hemogram` under `mcp.servers.hemogram`, matching the README's registration snippet.
+/// Malformed, non-object or unparseable JSON is `false`, never a crash.
+pub fn parse_mcp_registration(text: str) -> bool {
+    let owned: Vec<u8> = std.bytes.of_str(text)
+    (try mcp_registered_strict(owned)).ok().unwrap_or(false)
+}
+
+// ------------------------------------------------------------------ tests
+
+priv fn base_state(config_exists: bool) -> WizardState {
+    let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+    let detection: Detection = Detection { opencode_db_exists: false, engram_db_exists: false, vault_guess: "" }
+    initial_state(cfg, detection, config_exists)
+}
+
+/// Skips OpencodeDb, EngramDb, Vault and StateDir so a test can start at ProjectRule.
+priv fn at_project_rule(config_exists: bool) -> WizardState needs { std.sys.Fs } {
+    let s0: WizardState = advance(move base_state(config_exists), Answer.Skip)
+    let s1: WizardState = advance(move s0, Answer.Skip)
+    let s2: WizardState = advance(move s1, Answer.Skip)
+    advance(move s2, Answer.Skip)
+}
+
+test "Skip keeps the current value and advances to the next step" {
+    provide { std.sys.MemFs() } {
+        let s0: WizardState = base_state(false)
+        let s1: WizardState = advance(move s0, Answer.Skip)
+        assert s1.step is Step.EngramDb
+        assert s1.error == ""
+        assert s1.opencode_db == "/home/u/.local/share/opencode/opencode.db"
+        let s2: WizardState = advance(move s1, Answer.Skip)
+        assert s2.step is Step.Vault
+        let s3: WizardState = advance(move s2, Answer.Skip)
+        assert s3.step is Step.StateDir
+        assert s3.vault == ""
+        let s4: WizardState = advance(move s3, Answer.Skip)
+        assert s4.step is Step.ProjectRule
+    }
+}
+
+test "an invalid value stays on the step with an error" {
+    provide { std.sys.MemFs() } {
+        let s0: WizardState = base_state(false)
+        let s1: WizardState = advance(move s0, Answer.Value { text: "/no/such/opencode.db" })
+        assert s1.step is Step.OpencodeDb
+        assert s1.error.contains("no such file")
+        let s2: WizardState = advance(move s1, Answer.Skip)
+        let s3: WizardState = advance(move s2, Answer.Value { text: "/no/such/engram.db" })
+        assert s3.step is Step.EngramDb
+        assert s3.error.contains("no such file")
+    }
+}
+
+test "a valid value advances and is stored" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/home/u/Documents/Vault")?
+        let s0: WizardState = base_state(false)
+        let s1: WizardState = advance(move s0, Answer.Skip)
+        let s2: WizardState = advance(move s1, Answer.Skip)
+        let s3: WizardState = advance(move s2, Answer.Value { text: "/home/u/Documents/Vault" })
+        assert s3.step is Step.StateDir
+        assert s3.error == ""
+        assert s3.vault == "/home/u/Documents/Vault"
+        let s4: WizardState = advance(move s3, Answer.Value { text: "/home/u/state" })
+        assert s4.step is Step.ProjectRule
+        assert s4.state_dir == "/home/u/state"
+    }
+}
+
+test "check_opencode_db accepts a real session_v2 database" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-oc-fixture")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let db_path: str = "${tmp.path()}/opencode.db"
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            db.exec("CREATE TABLE session_v2 (id TEXT, title TEXT, agent TEXT, model TEXT, cost REAL, tokens_input INTEGER, tokens_output INTEGER, time_created INTEGER, time_updated INTEGER, parent_id TEXT, directory TEXT, project_id TEXT)")?
+            db.exec("CREATE TABLE project (id TEXT, worktree TEXT)")?
+            db.exec("CREATE TABLE todo (content TEXT, priority TEXT, session_id TEXT, time_updated INTEGER, status TEXT)")?
+            db.exec("INSERT INTO project VALUES ('p1', '')")?
+            db.exec("INSERT INTO session_v2 VALUES ('s1', 'Test Session', 'thor', '{\"id\":\"gpt-5\"}', 0.5, 10, 20, 1000, 2000, NULL, '/home/u/project', 'p1')")?
+        }
+
+        let err: str = check_opencode_db(tmp.path(), db_path)
+        assert err == ""
+    }
+}
+
+test "check_engram_db accepts a real observations database" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-eng-fixture")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let db_path: str = "${tmp.path()}/engram.db"
+        {
+            let db: bsqlite.Database = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move db)
+            db.exec("CREATE TABLE observations (id INTEGER, project TEXT, type TEXT, title TEXT, topic_key TEXT, updated_at TEXT, review_after TEXT, deleted_at TEXT)")?
+            db.exec("CREATE TABLE sessions (project TEXT, directory TEXT, started_at TEXT)")?
+            db.exec("INSERT INTO observations (id, project, type, title, topic_key, updated_at, review_after, deleted_at) VALUES (1, 'hemogram', 'decision', 'Test', '', '2026-01-01 00:00:00', NULL, NULL)")?
+        }
+
+        let err: str = check_engram_db(tmp.path(), db_path)
+        assert err == ""
+    }
+}
+
+test "state_dir rejects an existing path that is not a directory" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/home/u")?
+        std.sys.Fs.write("/home/u/not-a-dir", [])?
+        let s0: WizardState = base_state(false)
+        let s1: WizardState = advance(move s0, Answer.Skip)
+        let s2: WizardState = advance(move s1, Answer.Skip)
+        let s3: WizardState = advance(move s2, Answer.Skip)
+        let s4: WizardState = advance(move s3, Answer.Value { text: "/home/u/not-a-dir" })
+        assert s4.step is Step.StateDir
+        assert s4.error.contains("not a directory")
+    }
+}
+
+test "Abort cancels from any step" {
+    provide { std.sys.MemFs() } {
+        let s0: WizardState = base_state(false)
+        let aborted0: WizardState = advance(move s0, Answer.Abort)
+        assert aborted0.step is Step.Cancelled
+
+        let s1: WizardState = advance(move base_state(false), Answer.Skip)
+        let aborted1: WizardState = advance(move s1, Answer.Abort)
+        assert aborted1.step is Step.Cancelled
+    }
+}
+
+test "project rule step skips to Overwrite only when a config file exists" {
+    provide { std.sys.MemFs() } {
+        let without: WizardState = at_project_rule(false)
+        assert without.step is Step.ProjectRule
+        let gone: WizardState = advance(move without, Answer.Skip)
+        assert gone.step is Step.Preview
+
+        let rule_step: WizardState = at_project_rule(true)
+        assert rule_step.step is Step.ProjectRule
+        let to_overwrite: WizardState = advance(move rule_step, Answer.Skip)
+        assert to_overwrite.step is Step.Overwrite
+    }
+}
+
+test "project rule parses name, folders and keywords" {
+    provide { std.sys.MemFs() } {
+        let s: WizardState = advance(move at_project_rule(false), Answer.Value { text: "apps|apps/**, more/**|DEV-, Reports" })
+        assert s.step is Step.Preview
+        assert s.rule_name == "apps"
+        assert s.rule_folders.len() == 2
+        assert s.rule_folders[0] == "apps/**"
+        assert s.rule_folders[1] == "more/**"
+        assert s.rule_keywords[0] == "DEV-"
+        assert s.rule_keywords[1] == "Reports"
+    }
+
+    provide { std.sys.MemFs() } {
+        let s: WizardState = advance(move at_project_rule(false), Answer.Value { text: "|folders-with-no-name|x" })
+        assert s.step is Step.ProjectRule
+        assert s.error.contains("name is required")
+    }
+}
+
+test "Overwrite step: confirm goes to Preview, decline cancels" {
+    provide { std.sys.MemFs() } {
+        let at_overwrite: WizardState = advance(move at_project_rule(true), Answer.Skip)
+        assert at_overwrite.step is Step.Overwrite
+        let yes: WizardState = advance(move at_overwrite, Answer.Confirm { yes: true })
+        assert yes.step is Step.Preview
+        assert yes.overwrite_confirmed
+
+        let at_overwrite2: WizardState = advance(move at_project_rule(true), Answer.Skip)
+        let no: WizardState = advance(move at_overwrite2, Answer.Confirm { yes: false })
+        assert no.step is Step.Cancelled
+    }
+}
+
+test "Preview step: confirm goes to Done, decline cancels" {
+    provide { std.sys.MemFs() } {
+        let at_preview: WizardState = advance(move at_project_rule(false), Answer.Skip)
+        assert at_preview.step is Step.Preview
+        let yes: WizardState = advance(move at_preview, Answer.Confirm { yes: true })
+        assert yes.step is Step.Done
+
+        let at_preview2: WizardState = advance(move at_project_rule(false), Answer.Skip)
+        let no: WizardState = advance(move at_preview2, Answer.Confirm { yes: false })
+        assert no.step is Step.Cancelled
+    }
+}
+
+test "render_preview round-trips through apply_toml via Config.to_toml" {
+    let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+    let detection: Detection = Detection { opencode_db_exists: false, engram_db_exists: false, vault_guess: "/home/u/Vault" }
+    let state: WizardState = initial_state(cfg, detection, false)
+    state.engram_db = "/home/u/custom/engram.db"
+    state.state_dir = "/home/u/custom/state"
+    state.rule_name = "apps"
+    state.rule_folders = ["apps/**"]
+    state.rule_keywords = ["DEV-"]
+
+    let text: str = render_preview(state)
+    let back: hemogram.config.Config = hemogram.config.apply_toml(move hemogram.config.default_config("/home/u"), text)
+    assert back.vault == "/home/u/Vault"
+    assert back.engram_db == "/home/u/custom/engram.db"
+    assert back.state_dir == "/home/u/custom/state"
+    assert back.rules.len() == 1
+    assert back.rules[0].name == "apps"
+}
+
+test "backup_path is deterministic and suffix-injected" {
+    assert backup_path("/home/u/.config/hemogram/config.toml", "1700000000") == "/home/u/.config/hemogram/config.toml.bak-1700000000"
+    assert backup_path("/a/b", "x") == "/a/b.bak-x"
+}
+
+test "parse_mcp_registration matches the README mcp.servers.hemogram shape" {
+    let present: str = r#"{"mcp":{"servers":{"hemogram":{"type":"local","command":["hemogram","mcp"],"enabled":true}}}}"#
+    assert parse_mcp_registration(present)
+
+    let absent: str = r#"{"mcp":{"servers":{"other-tool":{"type":"local"}}}}"#
+    assert !parse_mcp_registration(absent)
+
+    let no_mcp: str = r#"{"theme":"dark"}"#
+    assert !parse_mcp_registration(no_mcp)
+
+    let malformed: str = "{ this is not json, // a comment"
+    assert !parse_mcp_registration(malformed)
+
+    let empty: str = ""
+    assert !parse_mcp_registration(empty)
+}

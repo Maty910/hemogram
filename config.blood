@@ -184,6 +184,58 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
     cfg
 }
 
+priv fn push_toml_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {
+    let first: bool = true
+    for it in items {
+        if !first { out.push_str(", ") }
+        toml.write_toml_basic_str(mut out, it)
+        first = false
+    }
+}
+
+/// Renders `cfg` as a TOML document: every scalar field, then `[roles]` and one
+/// `[projects.NAME]` section per rule when present. `apply_toml(default_config(home), text)`
+/// reproduces every value this writes.
+pub fn Config.to_toml(cfg: Config) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("opencode_db = ")
+    toml.write_toml_basic_str(mut out, cfg.opencode_db)
+    out.push_str("\nengram_db = ")
+    toml.write_toml_basic_str(mut out, cfg.engram_db)
+    out.push_str("\nvault = ")
+    toml.write_toml_basic_str(mut out, cfg.vault)
+    out.push_str("\ndaily_folder = ")
+    toml.write_toml_basic_str(mut out, cfg.daily_folder)
+    out.push_str("\nactive_minutes = ")
+    out.push_i64(cfg.active_minutes)
+    out.push_str("\nstale_days = ")
+    out.push_i64(cfg.stale_days)
+    out.push_str("\nstate_dir = ")
+    toml.write_toml_basic_str(mut out, cfg.state_dir)
+    out.push_str("\nclaim_ttl_minutes = ")
+    out.push_i64(cfg.claim_ttl_minutes)
+    out.push_str("\n")
+    if !cfg.roles.is_empty() {
+        out.push_str("\n[roles]\n")
+        for pair in cfg.roles {
+            toml.write_toml_key_seg(mut out, pair.0)
+            out.push_str(" = ")
+            toml.write_toml_basic_str(mut out, pair.1)
+            out.push_str("\n")
+        }
+    }
+    for rule in cfg.rules {
+        out.push_str("\n[projects.")
+        toml.write_toml_key_seg(mut out, rule.name)
+        out.push_str("]\nfolders = [")
+        push_toml_str_array(mut out, rule.folders)
+        out.push_str("]\nkeywords = [")
+        push_toml_str_array(mut out, rule.keywords)
+        out.push_str("]\n")
+    }
+    try { std.bytes.Bytes.into_str(move out)? } catch { std.Malformed { .. } => "" }
+}
+
 /// Expands a leading `~/` or `$HOME/` against `home`; every other path is kept verbatim.
 pub fn resolve_path(home: str, p: str) -> str {
     if p == "~" { return home.clone() }
@@ -337,4 +389,59 @@ test "folder rule matching normalizes trailing slash, leading dot-slash and bare
     let nested: ProjectRule = ProjectRule { name: "apps", folders: ["team/apps/**"], keywords: [], include_transcripts: false }
     assert rule_matches_folder_only(nested, "team/apps/x.md")
     assert !rule_matches_folder_only(nested, "team/apps-old/x.md")
+}
+
+test "Config.to_toml round-trips every scalar field plus roles and rules" {
+    let home: str = "/home/u"
+    let cfg: Config = default_config(home)
+    cfg.opencode_db = "/home/u/custom/opencode.db"
+    cfg.engram_db = "/home/u/custom/engram.db"
+    cfg.vault = "/home/u/Documents/My Vault"
+    cfg.daily_folder = "Journal"
+    cfg.active_minutes = 45
+    cfg.stale_days = 7
+    cfg.state_dir = "/home/u/state"
+    cfg.claim_ttl_minutes = 60
+    cfg.roles.push(("thor", "build"))
+    cfg.rules.push(ProjectRule { name: "apps", folders: ["apps/**"], keywords: ["DEV-"] })
+
+    let text: str = cfg.to_toml()
+    let back: Config = apply_toml(move default_config(home), text)
+    assert back.opencode_db == cfg.opencode_db
+    assert back.engram_db == cfg.engram_db
+    assert back.vault == cfg.vault
+    assert back.daily_folder == cfg.daily_folder
+    assert back.active_minutes == cfg.active_minutes
+    assert back.stale_days == cfg.stale_days
+    assert back.state_dir == cfg.state_dir
+    assert back.claim_ttl_minutes == cfg.claim_ttl_minutes
+    assert back.role_of("thor") == "build"
+    assert back.rules.len() == 1
+    assert back.rules[0].name == "apps"
+    assert back.rules[0].folders[0] == "apps/**"
+    assert back.rules[0].keywords[0] == "DEV-"
+}
+
+test "Config.to_toml round-trips paths with quotes, backslashes and non-ASCII characters" {
+    let home: str = "/home/u"
+    let cfg: Config = default_config(home)
+    cfg.vault = "/home/u/Documents/\"My\" Vault\\backup"
+    cfg.opencode_db = "/home/u/café/数据库.db"
+    cfg.daily_folder = "Nota's \"Journal\"\\2026"
+
+    let text: str = cfg.to_toml()
+    let back: Config = apply_toml(move default_config(home), text)
+    assert back.vault == cfg.vault
+    assert back.opencode_db == cfg.opencode_db
+    assert back.daily_folder == cfg.daily_folder
+}
+
+test "Config.to_toml with no roles or rules omits those sections" {
+    let cfg: Config = default_config("/home/u")
+    let text: str = cfg.to_toml()
+    assert !text.contains("[roles]")
+    assert !text.contains("[projects.")
+    let back: Config = apply_toml(move default_config("/home/u"), text)
+    assert back.opencode_db == cfg.opencode_db
+    assert back.rules.len() == 0
 }
