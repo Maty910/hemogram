@@ -324,6 +324,18 @@ priv fn project_resume(
     for a in dated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
     for a in undated { if tasks.len() < limit { tasks.push(a.view.clone()) } }
 
+    // Opt-in meeting notes (Hex voice transcripts): metadata only, folder match only.
+    let meetings: Vec<hemogram.model.MeetingView> = []
+    if cfg.rule_for(key) is .Some(rule) {
+        if rule.include_transcripts {
+            for t in vd.transcripts {
+                if hemogram.config.rule_matches_folder_only(rule, t.rel) {
+                    meetings.push(hemogram.model.MeetingView { project: key.clone(), title: t.title.clone(), date: t.date.clone() })
+                }
+            }
+        }
+    }
+
     let view: hemogram.model.ProjectResume = hemogram.model.ProjectResume {
         project: key.clone(),
         base: base.clone(),
@@ -335,6 +347,7 @@ priv fn project_resume(
         todos,
         notes,
         tasks,
+        meetings,
     }
     let last: i64 = std.num.max(last_ms, memory_last_ms(en, key))
     let _ = project_memories
@@ -720,6 +733,7 @@ test "build_resume groups worktrees, memories and vault tasks" {
                 hemogram.vault.VTask { text: "Walk #health", note: "Daily Notes/2026-12-23.md", date: "2026-12-23", tags: "#health" },
                 hemogram.vault.VTask { text: "Fix pagination", note: "apps/sprint.md", date: "", tags: "" },
             ],
+            transcripts: [],
         }
         let cfg0: hemogram.config.Config = hemogram.config.default_config("/home/u")
         let cfg: hemogram.config.Config = hemogram.config.apply_toml(move cfg0, "[projects.apps]\nfolders = [\"apps/**\"]\nkeywords = [\"DEV-\"]\n")
@@ -744,6 +758,37 @@ test "build_resume groups worktrees, memories and vault tasks" {
         assert p.notes.len() == 1
         assert p.tasks.len() == 1
         assert p.tasks[0].text == "Fix pagination"
+        assert p.meetings.len() == 0
+    }
+}
+
+test "meetings are opt-in per project rule and folder-matched only" {
+    provide { std.sys.Clock.Fixed } {
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [hemogram.opencode.OcSession { id: "s1", title: "x", agent: "thor", model: "m", base: "/r/apps", directory: "/r/apps", task: "", project: "apps", cost: 0.0, tokens_in: 0u64, tokens_out: 0u64, created_ms: 1000i64, updated_ms: 1000i64, is_child: false, automated: false }],
+            todos: [],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0u64, memories: [], sessions: [], due: 0u64 }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData {
+            ok: true, error: "", notes: [], tasks: [],
+            transcripts: [
+                hemogram.vault.Transcript { rel: "apps/meeting-notes/2026-12-23 standup.transcript.md", title: "2026-12-23 standup", date: "2026-12-23", mtime_ms: 10 },
+                hemogram.vault.Transcript { rel: "other-apps-archive/x.transcript.md", title: "x", date: "", mtime_ms: 5 },
+            ],
+        }
+        let cfg_off: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let off: hemogram.model.ResumeDoc = build_resume(oc, en, vd, cfg_off, test_ctx(1798027200000i64))
+        assert off.projects.len() == 1
+        assert off.projects[0].meetings.len() == 0
+
+        let cfg_on0: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let cfg_on: hemogram.config.Config = hemogram.config.apply_toml(move cfg_on0, "[projects.apps]\nfolders = [\"apps/**\"]\ninclude_transcripts = true\n")
+        let on: hemogram.model.ResumeDoc = build_resume(oc, en, vd, cfg_on, test_ctx(1798027200000i64))
+        assert on.projects.len() == 1
+        assert on.projects[0].meetings.len() == 1
+        assert on.projects[0].meetings[0].title == "2026-12-23 standup"
+        assert on.projects[0].meetings[0].date == "2026-12-23"
     }
 }
 
@@ -796,6 +841,7 @@ test "build_tasks filters by project, since and sorts dated first" {
                 hemogram.vault.VTask { text: "Undated", note: "apps/c.md", date: "", tags: "" },
                 hemogram.vault.VTask { text: "Other project", note: "finance/d.md", date: "2026-12-23", tags: "" },
             ],
+            transcripts: [],
         }
         let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
         let ctx: Ctx = Ctx.new(1798027200000i64, "2026-12-23 18:00:00", "2026-12-23", "2026-12-23 15:00", "", 3)
