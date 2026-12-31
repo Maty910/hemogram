@@ -132,6 +132,17 @@ priv fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
     try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+test "accepted limitation: same mtime_ms and size with different content is reused stale" {
+    // Intentional trade-off: the staleness key is (mtime_ms, size), not a content hash. A file
+    // rewritten with different content but the same modification time and byte size (e.g. a
+    // clock rollback, or an editor that preserves both) is reused from the cache unchanged.
+    let cached: Vec<CachedNote> = [sample("a.md", 100i64, 10u64)]
+    let files: Vec<FileStat> = [FileStat { rel: "a.md", mtime_ms: 100i64, size: 10u64 }]
+    let items: Vec<PlanItem> = plan(files, cached)
+    assert items.len() == 1
+    if items[0] is .Reuse { note } { assert note.rel == "a.md" } else { assert false }
+}
+
 test "load rejects missing, corrupt, version-mismatched or different-vault caches" {
     provide { std.sys.Host } {
         let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-cache")?
@@ -143,6 +154,24 @@ test "load rejects missing, corrupt, version-mismatched or different-vault cache
         assert load(path, "/vault").is_none()
         assert write(path, std.json.encode(CacheFile { version: VERSION, vault: "/other", notes: [] }))
         assert load(path, "/vault").is_none()
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "a second save to the same path self-heals: load returns only the latest cache" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-vault-cache")?
+        let path: str = "${tmp.path()}/vault_index.json"
+        let first: CacheFile = CacheFile { version: VERSION, vault: "/vault", notes: [sample("a.md", 100i64, 10u64)] }
+        assert save(path, first)
+        let second: CacheFile = CacheFile { version: VERSION, vault: "/vault", notes: [sample("b.md", 200i64, 20u64)] }
+        assert save(path, second)
+        let back: Option<CacheFile> = load(path, "/vault")
+        assert back.is_some()
+        let f: CacheFile = back ?? CacheFile { version: 0u64, vault: "", notes: [] }
+        assert f.notes.len() == 1
+        assert f.notes[0].rel == "b.md"
         let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
         assert closed
     }
