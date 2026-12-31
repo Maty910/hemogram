@@ -105,7 +105,7 @@ struct CAcc {
 fn empty_hidden() -> hemogram.model.FocusHidden {
     hemogram.model.FocusHidden {
         claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64,
-        tasks: 0u64, sessions: 0u64, notes: 0u64,
+        tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64,
     }
 }
 
@@ -177,6 +177,7 @@ pub fn build(
     let focus_wts: Vec<hemogram.radar.WorktreeView> = []
     for i in 0..std.num.min(waccs.len(), cap) { focus_wts.push(waccs[i].view.clone()) }
     hidden.worktrees = waccs.len() - focus_wts.len()
+    hidden.pruned_worktrees = radar.pruned_missing + radar.pruned_idle
 
     // Memories: query uses Engram's ranked search hits; otherwise project memories, due first.
     let focus_memories: Vec<hemogram.model.FocusMemory> = []
@@ -426,6 +427,7 @@ test "focus ranks query hits, hides noise and counts omissions" {
             ],
             findings: [], claims: [],
             active: 1u64, dirty: 1u64, stale: 0u64,
+            pruned_missing: 2u64, pruned_idle: 1u64,
         }
         let claims: Vec<hemogram.claims.ClaimView> = [hemogram.claims.ClaimView { project: "apps", task: "auth-fix", issue_key: "auth", agent: "thor", note: "auth token", created: "2026-12-23 15:00", expires: "2026-12-23 17:00", created_ms: now_ms, expires_ms: now_ms + 7_200_000i64, remaining_minutes: 120i64 }]
         let doc: hemogram.model.FocusDoc = build(oc, en, search, vd, resume, radar, claims, cfg, ctx, "auth token", "apps", 1u64)
@@ -439,6 +441,7 @@ test "focus ranks query hits, hides noise and counts omissions" {
         assert doc.tasks[0].text.contains("auth")
         assert doc.worktrees.len() == 1u64
         assert doc.worktrees[0].task == "auth-fix"
+        assert doc.hidden.pruned_worktrees == 3u64
         assert doc.sessions.len() == 1u64
         assert doc.sessions[0].id == "s1"
         assert doc.notes.len() == 1u64

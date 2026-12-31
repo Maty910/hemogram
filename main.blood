@@ -11,18 +11,22 @@ usage:
       Where work stands: journal, worktrees, sessions, memories, todos, notes.
   hemogram brief [--project P] [--limit N]
       Markdown context pack to paste into an agent session.
-  hemogram focus [QUERY] [--project P] [--limit N] [--brief] [--json | --jsonl]
+  hemogram focus [QUERY] [--project P] [--limit N] [--brief] [--all] [--json | --jsonl]
       Focused context for a query and/or project: active claims and worktrees, ranked
       Engram memories (full-text search), open todos/tasks, sessions and notes.
       --brief prints plain Markdown for a session-start hook.
+      --all also scans worktrees pruned as missing or idle (see hemogram worktrees).
   hemogram usage [--days N] [--json | --jsonl]
       Cost, tokens and runs per project, agent and model (default: 30 days, 0 = all).
   hemogram tasks [--project P] [--since N] [--json | --jsonl]
       Open checkboxes from the Obsidian vault (N = notes from the last N days).
-  hemogram worktrees [--project P] [--json | --jsonl]
+  hemogram worktrees [--project P] [--all] [--json | --jsonl]
       Worktree radar: branch and dirty status per worktree (pure Blood git reader),
       collision findings (shared dirty paths, duplicate task keys, stale dirty worktrees)
       and active claims.
+      By default, candidates whose path no longer exists or that have been idle longer
+      than radar_prune_days (default 90) are pruned before scanning; --all scans every
+      candidate instead.
   hemogram claims [--project P] [--json]
       Active worktree claims (leases) from Hemogram's own state file.
   hemogram claim <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force] [--json]
@@ -47,7 +51,8 @@ output:
   brief is always plain Markdown so it can be pasted into an agent session.
 
 environment:
-  HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG, HEMOGRAM_STATE_DIR
+  HEMOGRAM_OPENCODE_DB, HEMOGRAM_ENGRAM_DB, HEMOGRAM_VAULT, HEMOGRAM_CONFIG, HEMOGRAM_STATE_DIR,
+  HEMOGRAM_RADAR_PRUNE_DAYS
 
 Every source is opened read-only: Hemogram never writes to OpenCode, Engram, the vault or git.
 The only file it writes is its own claims state (~/.local/state/hemogram/claims.json).
@@ -89,10 +94,11 @@ struct Opts {
     force: bool,
     query: str,
     brief: bool,
+    all: bool,
 }
 
 fn Opts.default() -> Opts {
-    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+    Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, all: false }
 }
 
 priv fn valid_color(mode: str) -> bool {
@@ -126,6 +132,8 @@ priv fn load_sources_with_progress(
 }
 
 /// Scans worktree candidates one by one, updating the spinner with `n / total` progress.
+/// Candidates with a missing path or idle longer than `cfg.radar_prune_days` are pruned before
+/// the scan unless `all` is true.
 priv fn radar_with_spinner(
     mut sp: hemogram.progress.Spinner,
     cfg: hemogram.config.Config,
@@ -133,9 +141,17 @@ priv fn radar_with_spinner(
     en: hemogram.engram.EngData,
     ctx: hemogram.core.Ctx,
     claims: Vec<hemogram.claims.Claim>,
+    all: bool,
 ) -> hemogram.radar.RadarDoc needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let cands: Vec<hemogram.radar.Candidate> = hemogram.radar.filter_candidates(hemogram.radar.candidates(oc, en), ctx.filter.clone())
-    let total: u64 = cands.len()
+    hemogram.radar.populate_exists(mut cands)
+    let (scan_list, pruned_missing, pruned_idle): (Vec<hemogram.radar.Candidate>, u64, u64) = if all {
+        (cands, 0u64, 0u64)
+    } else {
+        let pr: hemogram.radar.PruneResult = hemogram.radar.prune_candidates(cands, ctx.now_ms, cfg.radar_prune_days)
+        (pr.kept, pr.pruned_missing, pr.pruned_idle)
+    }
+    let total: u64 = scan_list.len()
     let wts: Vec<hemogram.radar.WorktreeView> = []
     if total == 0u64 {
         hemogram.progress.step(mut sp, "scanning worktrees", "nothing recorded yet")
@@ -143,12 +159,12 @@ priv fn radar_with_spinner(
         hemogram.progress.step(mut sp, "scanning worktrees", "0 / ${total}")
     }
     let done: u64 = 0u64
-    for c in cands {
+    for c in scan_list {
         wts.push(hemogram.radar.scan_candidate(c, ctx.now_ms, cfg.active_minutes, cfg.stale_days))
         done += 1u64
         hemogram.progress.step(mut sp, "scanning worktrees", "${done} / ${total}")
     }
-    hemogram.radar.finish(cfg, ctx, claims, mut wts)
+    hemogram.radar.finish(cfg, ctx, claims, mut wts, pruned_missing, pruned_idle)
 }
 
 priv fn parse_int(s: str) -> Option<i64> {
@@ -275,6 +291,11 @@ fn parse_opts(words: Vec<str>, move defaults: Opts) -> Result<Opts, str> {
             i += 1
             continue
         }
+        if w == "--all" {
+            o.all = true
+            i += 1
+            continue
+        }
         if !w.starts_with("-") {
             let c0: str = words[0].clone()
             if (c0 == "claim" || c0 == "release") && o.task.is_empty() {
@@ -354,6 +375,10 @@ test "parse_opts reads values and rejects unknown flags" {
     assert fo.project == "apps"
     assert fo.limit == 4
     assert fo.brief
+    let wa: Opts = match parse_opts(["worktrees", "--all"], move Opts.default()) { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert wa.all
+    let wn: Opts = match parse_opts(["worktrees"], move Opts.default()) { .Ok(v) => v, .Err(_) => Opts.default() }
+    assert !wn.all
 }
 
 pub fn main() -> u8 {
@@ -376,7 +401,8 @@ pub fn main() -> u8 {
             return cmd_init()
         }
         if cmd == "mcp" {
-            return hemogram.mcp.serve(VERSION)
+            let code: u8 = provide { std.tasks.PoolTasks } { hemogram.mcp.serve(VERSION) }
+            return code
         }
         if cmd == "tui" {
             let code: u8 = provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
@@ -386,11 +412,11 @@ pub fn main() -> u8 {
         }
 
         let defaults: Opts = if cmd == "usage" {
-            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 3, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, all: false }
         } else if cmd == "worktrees" {
-            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 12, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, all: false }
         } else if cmd == "focus" {
-            Opts { project: "", limit: 5, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false }
+            Opts { project: "", limit: 5, days: 30, since: 0, json: false, jsonl: false, color: "auto", task: "", agent: "", note: "", ttl_minutes: 0, force: false, query: "", brief: false, all: false }
         } else {
             Opts.default()
         }
@@ -453,7 +479,7 @@ pub fn main() -> u8 {
                 return 1u8
             }
             let raw_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-            let radar_doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc.clone(), en.clone(), ctx.clone(), raw_claims.clone())
+            let radar_doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc.clone(), en.clone(), ctx.clone(), raw_claims.clone(), o.all)
             if o.query.is_empty() {
                 hemogram.progress.step(mut sp, "ranking focus", "")
             } else {
@@ -550,7 +576,7 @@ pub fn main() -> u8 {
             hemogram.progress.step(mut sp, "reading sources", "Engram")
             let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
             let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-            let doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc, en, ctx.clone(), active_claims)
+            let doc: hemogram.radar.RadarDoc = radar_with_spinner(mut sp, cfg, oc, en, ctx.clone(), active_claims, o.all)
             hemogram.progress.finish(mut sp)
             if o.jsonl {
                 for w in doc.worktrees {

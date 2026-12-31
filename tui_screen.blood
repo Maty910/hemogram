@@ -362,7 +362,7 @@ pub fn focus_lines(s: State) -> Vec<TuiLine> {
     let doc: hemogram.model.FocusDoc = found ?? hemogram.model.FocusDoc {
         generated_at: "".clone(), project: "".clone(), query: "".clone(), sources: [], claims: [], worktrees: [],
         memories: [], todos: [], tasks: [], sessions: [], notes: [],
-        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64 },
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64 },
     }
     let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
     if !any {
@@ -690,7 +690,7 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
     let resume: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
     let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims.clone())
+    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims.clone(), false)
     let focus: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, resume.clone(), radar.clone(), active_claims, cfg, ctx)
     State {
         resume,
@@ -742,7 +742,7 @@ pub fn load_state_animated() -> State needs { std.sys.Fs, std.sys.Env, std.sys.C
         frame += 1u64
         loading_line(st, frame, "scanning worktrees", "${done} / ${total}")
     }
-    let radar_doc: hemogram.radar.RadarDoc = hemogram.radar.finish(cfg, ctx, active_claims.clone(), mut wts)
+    let radar_doc: hemogram.radar.RadarDoc = hemogram.radar.finish(cfg, ctx, active_claims.clone(), mut wts, 0u64, 0u64)
     let focus: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, resume.clone(), radar_doc.clone(), active_claims, cfg, ctx)
     clear_loading()
     State {
@@ -848,7 +848,7 @@ priv fn test_state() -> State {
         tasks: [hemogram.model.FocusTask { project: "apps".clone(), source: "vault".clone(), text: "Confirm the deploy".clone(), context: "apps/sprint.md".clone(), date: "".clone(), tags: "".clone() }],
         sessions: [hemogram.model.FocusSession { project: "apps".clone(), id: "s1".clone(), title: "Pagination audit".clone(), agent: "odin".clone(), model: "gpt".clone(), updated: "2026-12-23 15:00".clone(), worktree: "dev-342-fix".clone(), cost_usd: 1.2 }],
         notes: [hemogram.model.FocusNote { project: "apps".clone(), note: "apps/sprint.md".clone(), title: "sprint".clone(), date: "".clone(), open_tasks: 1u64 }],
-        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64 },
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 0u64, memories: 0u64, todos: 0u64, tasks: 0u64, sessions: 0u64, notes: 0u64, pruned_worktrees: 0u64 },
     }
     State {
         resume: hemogram.model.ResumeDoc {
@@ -863,6 +863,7 @@ priv fn test_state() -> State {
             findings: [hemogram.radar.FindingView { project: "apps".clone(), kind: "overlap".clone(), a: "dev-342-fix".clone(), b: "dev-357-copy".clone(), detail: "1 shared: src/a.ts".clone() }],
             claims: [test_claim("apps", "dev-342-fix", "odin")],
             active: 1u64, dirty: 1u64, stale: 0u64,
+            pruned_missing: 0u64, pruned_idle: 0u64,
         },
         focus: [focus_doc],
         roles: [("odin".clone(), "plan".clone())],
