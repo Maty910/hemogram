@@ -319,6 +319,18 @@ pub fn scan_all_parallel(cands: Vec<Candidate>, now_ms: i64, active_minutes: i64
     })
 }
 
+/// Scans every candidate concurrently like `scan_all_parallel`, additionally sending a `()`
+/// token on `tick` after each worker finishes so a caller can show live done/total progress
+/// without blocking the scan on the redraw. `tick` is borrowed: pair with a scoped `fork` so
+/// the caller can keep receiving on its own handle while this runs, then join before it ends.
+pub fn scan_all_parallel_progress(cands: Vec<Candidate>, now_ms: i64, active_minutes: i64, stale_days: i64, tick: std.sync.Channel<()>) -> Vec<WorktreeView> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.run_workers<WorktreeView>(cands.len(), |i: u64| -> WorktreeView {
+        let v: WorktreeView = scan_candidate(cands[i].clone(), now_ms, active_minutes, stale_days)
+        let _ = tick.try_send(())
+        v
+    })
+}
+
 priv fn apply_prune(cands: Vec<Candidate>, all: bool, now_ms: i64, max_age_days: i64) -> (Vec<Candidate>, u64, u64) {
     if all { return (cands.clone(), 0u64, 0u64) }
     let pr: PruneResult = prune_candidates(cands, now_ms, max_age_days)
@@ -620,6 +632,41 @@ test "scan_all_parallel matches the serial scan byte-for-byte on a fixed fixture
                 for i in 0..serial.len() {
                     assert std.json.encode<WorktreeView>(parallel[i]) == std.json.encode<WorktreeView>(serial[i])
                 }
+            }
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
+    }
+}
+
+test "scan_all_parallel_progress matches the serial scan and ticks once per candidate" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-parallel-progress")?
+        let paths: Vec<str> = []
+        for i in 0..8u64 {
+            let p: str = "${tmp.path()}/w${i}"
+            let made: bool = try { std.sys.Fs.make_dir_all(p)?; true } catch { std.sys.IoError { .. } => false }
+            assert made
+            paths.push(p)
+        }
+        let cands: Vec<Candidate> = []
+        for i in 0..paths.len() {
+            cands.push(Candidate { path: paths[i].clone(), base: "", project: "apps", task: "task${i}", last_ms: 1_000_000i64 + i.to_i64(), agent: "", runtime: "opencode", exists: true })
+        }
+        provide { std.sys.Clock.Fixed } {
+            let serial: Vec<WorktreeView> = []
+            for c in cands.clone() { serial.push(scan_candidate(c, 2_000_000i64, 120i64, 14i64)) }
+            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                let tick: std.sync.Channel<()> = std.sync.Channel.unbounded<()>()
+                let parallel: Vec<WorktreeView> = scan_all_parallel_progress(cands, 2_000_000i64, 120i64, 14i64, tick)
+                assert parallel.len() == serial.len()
+                for i in 0..serial.len() {
+                    assert std.json.encode<WorktreeView>(parallel[i]) == std.json.encode<WorktreeView>(serial[i])
+                }
+                let drained: Vec<()> = []
+                let ticks: u64 = std.sync.Channel.drain<()>(tick, mut drained)
+                assert ticks == 8u64
+                std.sync.Channel.release<()>(move tick)
             }
         }
         let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
