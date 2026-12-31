@@ -57,3 +57,8 @@ stderr-only CLI loading spinner (silent when stderr is not a TTY, under `TERM=du
 - Engram timestamps are UTC text; comparisons are lexicographic on `YYYY-MM-DD HH:MM:SS`.
 - Usage "last active" uses OpenCode's `time_updated`; automation sessions are hidden from the
   multi-project resume unless a project is requested.
+- The vault note cache (`vault_index.json`) keys staleness on `(mtime_ms, size)`, not a content
+  hash: a note rewritten with the same modified time and byte size is reused stale (accepted
+  trade-off). Each cache entry stores only a note's relative path, mtime+size, title, date, daily
+  flag, and its open task text/tags — never the full note body — and never transcripts
+  (`*.transcript.md` are listed as metadata outside the vault, never cached or read).
