@@ -883,9 +883,10 @@ priv fn cmd_init(o: Opts) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     cmd_init_interactive(move cfg, path, o)
 }
 
-/// Non-interactive `init`: writes `CONFIG_EXAMPLE` when no value flags were given (byte-identical
-/// to every release before the setup wizard), or a config built from the given flags otherwise.
-/// Never overwrites an existing config — there is no way to confirm that without a terminal.
+/// Non-interactive `init`: writes exactly `CONFIG_EXAMPLE`, no prompts, regardless of TTY when
+/// `--yes` is given and no value flags were passed; otherwise writes a config built from the
+/// given flags. Never overwrites an existing config — there is no way to confirm that without a
+/// terminal.
 priv fn cmd_init_noninteractive(move cfg: hemogram.config.Config, path: str, o: Opts) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let exists: bool = try { std.sys.Fs.exists(path)? } catch {
         std.sys.IoError { .. } => {
@@ -1111,7 +1112,7 @@ priv fn test_home_env() -> std.sys.EnvMap {
     (try std.sys.EnvMap.from([("HOME", "/home/u")])).ok() ?? std.sys.EnvMap.empty()
 }
 
-test "init on a non-tty writes the example config, byte-identical to every pre-wizard release" {
+test "init on a non-tty writes exactly CONFIG_EXAMPLE, no prompts" {
     provide { std.sys.Env.Fixed(test_home_env()), std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
         std.sys.Stdio.Capture.set_tty(false)
         let code: u8 = cmd_init(Opts.default())
