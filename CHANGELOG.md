@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-30
+
+- **Toolchain**: moved to Blood **0.0.28** (`blood update` / `blood toolchain use`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.28`).
+- Compatibility with 0.0.28: `Grant` now requires an explicit `source` field; `bsqlite` gained a `.Random` capability requirement; `blood check` now rejects symbols reached only transitively (`terminal.*` and `ui.tokens.*` used in `tui_screen.blood` needed their own `Dep` entries instead of a `Grant` via `tui`); `tui.Color` was replaced by `ui.tokens.PackedColor` (migrated with `blood rewrite --to 0.0.28 --from 0.0.25 --apply`). No behavior change; 45 tests pass.
+- Added `.github/pull_request_template.md` (Summary / Changes / Validation / Notes) so PRs state clearly what was done.
+
 ## 0.5.0 — 2026-12-28
 
 - **Context and focus**: `hemogram focus [QUERY] [--project P] [--limit N] [--brief] [--json | --jsonl]` builds one focused context pack from Engram and Hemogram: active claims and worktrees first, then relevant Engram memories, OpenCode open todos, Obsidian notes/tasks and recent sessions. Items are ranked, trimmed to `--limit` (default 5) and the remainder is reported as `+N hidden`.

@@ -36,21 +36,21 @@ pub fn line(text: str, tone: u8) -> TuiLine {
 }
 
 // ------------------------------------------------------------------ palette
-priv fn c_text() -> tui.Color { tui.Color.hex(0xf1effa) }
-priv fn c_dim() -> tui.Color { tui.Color.hex(0x8f8aa6) }
-priv fn c_red() -> tui.Color { tui.Color.hex(0xfb7185) }
-priv fn c_red_hot() -> tui.Color { tui.Color.hex(0xff3d63) }
-priv fn c_violet() -> tui.Color { tui.Color.hex(0xc4b5fd) }
-priv fn c_violet_deep() -> tui.Color { tui.Color.hex(0xa78bfa) }
-priv fn c_green() -> tui.Color { tui.Color.hex(0x4ade80) }
-priv fn c_yellow() -> tui.Color { tui.Color.hex(0xfbbf24) }
-priv fn c_panel() -> tui.Color { tui.Color.hex(0x121019) }
-priv fn c_border() -> tui.Color { tui.Color.hex(0x2c2844) }
-priv fn c_selected() -> tui.Color { tui.Color.hex(0x2b2144) }
+priv fn c_text() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xf1effa) }
+priv fn c_dim() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0x8f8aa6) }
+priv fn c_red() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xfb7185) }
+priv fn c_red_hot() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xff3d63) }
+priv fn c_violet() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xc4b5fd) }
+priv fn c_violet_deep() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xa78bfa) }
+priv fn c_green() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0x4ade80) }
+priv fn c_yellow() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0xfbbf24) }
+priv fn c_panel() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0x121019) }
+priv fn c_border() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0x2c2844) }
+priv fn c_selected() -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(0x2b2144) }
 
 // tones: 0 text, 1 dim, 2 red, 3 violet, 4 green, 5 yellow, 6 bold white,
 // 7 bold red, 8 bold violet, 9 bold yellow, 10 bold green
-priv fn tone_style(tone: u8) -> (tui.Color, bool, bool) {
+priv fn tone_style(tone: u8) -> (ui.tokens.PackedColor, bool, bool) {
     match tone {
         1u8 => (c_dim(), false, true),
         2u8 => (c_red(), false, false),
