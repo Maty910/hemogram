@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Vault scoping & meetings**: project folder rules now match at a path-segment boundary (`apps/**` no longer matches `other-apps-archive/x.md`) — a behavior change from the previous substring match. Hex voice transcripts (`*.transcript.md`) are invisible by default and surfaced as `meetings` (title + date only, body never read) nested in `resume` and `focus` when a project opts in with `include_transcripts = true` under its `[projects.x]` folder rule. A new `vault_index.json` cache in `state_dir` (pure optimization, identical output on or off) skips re-parsing unchanged notes; disable with `vault_cache = false` or `HEMOGRAM_NO_VAULT_CACHE`.
+
 ## 0.5.1 — 2026-12-30
 
 - **Toolchain**: moved to Blood **0.0.28** (`blood update` / `blood toolchain use`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.28`).
