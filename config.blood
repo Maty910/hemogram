@@ -1,5 +1,6 @@
 /// Configuration: sensible defaults, optional TOML at `~/.config/hemogram/config.toml`,
-/// and environment overrides (`HEMOGRAM_OPENCODE_DB`, `HEMOGRAM_ENGRAM_DB`, `HEMOGRAM_VAULT`).
+/// and environment overrides (`HEMOGRAM_OPENCODE_DB`, `HEMOGRAM_ENGRAM_DB`, `HEMOGRAM_VAULT`,
+/// `HEMOGRAM_RADAR_PRUNE_DAYS`).
 namespace hemogram.config
 
 pub struct ProjectRule {
@@ -17,6 +18,7 @@ pub struct Config {
     pub daily_folder: str,
     pub active_minutes: i64,
     pub stale_days: i64,
+    pub radar_prune_days: i64,
     pub state_dir: str,
     pub claim_ttl_minutes: i64,
     pub roles: Vec<(str, str)>,
@@ -33,6 +35,7 @@ pub fn default_config(home: str) -> Config {
         daily_folder: "Daily Notes",
         active_minutes: 120i64,
         stale_days: 14i64,
+        radar_prune_days: 90i64,
         state_dir: "${home}/.local/state/hemogram",
         claim_ttl_minutes: 240i64,
         roles: [],
@@ -112,6 +115,7 @@ pub fn apply_toml(move cfg: Config, text: str) -> Config {
     if doc.get_str("daily_folder") is .Some(v) { cfg.daily_folder = v.clone() }
     if doc.get_int("active_minutes") is .Some(v) && v > 0i64 { cfg.active_minutes = v }
     if doc.get_int("stale_days") is .Some(v) && v > 0i64 { cfg.stale_days = v }
+    if doc.get_int("radar_prune_days") is .Some(v) && v > 0i64 { cfg.radar_prune_days = v }
     if doc.get_str("state_dir") is .Some(v) { cfg.state_dir = resolve_path(home, v) }
     if doc.get_int("claim_ttl_minutes") is .Some(v) && v > 0i64 { cfg.claim_ttl_minutes = v }
 
@@ -198,6 +202,10 @@ pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("HEMOGRAM_ENGRAM_DB") is .Some(v) { cfg.engram_db = v }
     if std.sys.Env.var("HEMOGRAM_VAULT") is .Some(v) { cfg.vault = v }
     if std.sys.Env.var("HEMOGRAM_STATE_DIR") is .Some(v) { cfg.state_dir = v }
+    if std.sys.Env.var("HEMOGRAM_RADAR_PRUNE_DAYS") is .Some(v) {
+        let parsed: Option<i64> = (try std.num.parse_i64(v)).ok()
+        if parsed is .Some(n) && n > 0i64 { cfg.radar_prune_days = n }
+    }
     if cfg.vault.is_empty() {
         if detect_vault(cfg.home) is .Some(v) { cfg.vault = v }
     }
@@ -212,6 +220,7 @@ vault = "$HOME/vault"
 
 active_minutes = 90
 stale_days = 10
+radar_prune_days = 45
 state_dir = "~/state"
 claim_ttl_minutes = 45
 
@@ -228,6 +237,7 @@ keywords = ["DEV-", "Reports"]
     assert cfg.vault == "/home/u/vault"
     assert cfg.active_minutes == 90
     assert cfg.stale_days == 10
+    assert cfg.radar_prune_days == 45
     assert cfg.state_dir == "/home/u/state"
     assert cfg.claim_ttl_minutes == 45
     assert cfg.role_of("Thor") == "build"
@@ -243,8 +253,27 @@ keywords = ["DEV-", "Reports"]
     assert !note_matches(cfg, "finance", "legacy/home.md", "legacy")
 }
 
+test "load_config applies HEMOGRAM_RADAR_PRUNE_DAYS from environment, ignoring non-positive" {
+    let map: std.sys.EnvMap = std.sys.EnvMap.from([("HEMOGRAM_RADAR_PRUNE_DAYS", "45")])?
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs() } {
+        let cfg: Config = load_config()
+        assert cfg.radar_prune_days == 45
+    }
+    let map0: std.sys.EnvMap = std.sys.EnvMap.from([("HEMOGRAM_RADAR_PRUNE_DAYS", "0")])?
+    provide { std.sys.Env.Fixed(move map0), std.sys.MemFs() } {
+        let cfg: Config = load_config()
+        assert cfg.radar_prune_days == 90
+    }
+}
+
 test "malformed toml keeps defaults" {
     let cfg: Config = apply_toml(move default_config("/home/u"), "this is = = not toml")
     assert cfg.opencode_db == "/home/u/.local/share/opencode/opencode.db"
     assert cfg.vault == ""
+    assert cfg.radar_prune_days == 90
+}
+
+test "non-positive radar_prune_days in toml is ignored" {
+    let cfg: Config = apply_toml(move default_config("/home/u"), "radar_prune_days = 0")
+    assert cfg.radar_prune_days == 90
 }
