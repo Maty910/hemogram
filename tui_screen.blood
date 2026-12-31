@@ -681,16 +681,20 @@ priv fn clear_loading() needs { std.sys.Stdio } {
 }
 
 // ------------------------------------------------------------------ live state
-/// Loads the live views: resume (OpenCode, Engram, Obsidian) and the worktree radar with claims.
-pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let cfg: hemogram.config.Config = hemogram.config.load_config()
-    let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3u64)
-    let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
-    let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
-    let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+/// Assembles the resume, radar and focus views from already-loaded sources. `all` is forwarded
+/// to `hemogram.radar.build` unchanged: the caller decides whether missing/idle worktrees are
+/// pruned or kept.
+priv fn assemble_state(
+    cfg: hemogram.config.Config,
+    ctx: hemogram.core.Ctx,
+    oc: hemogram.opencode.OcData,
+    en: hemogram.engram.EngData,
+    vd: hemogram.vault.VaultData,
+    active_claims: Vec<hemogram.claims.Claim>,
+    all: bool,
+) -> State needs { std.sys.Fs, std.sys.Clock } {
     let resume: hemogram.model.ResumeDoc = hemogram.core.build_resume(oc, en, vd, cfg, ctx)
-    let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
-    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims.clone(), false)
+    let radar: hemogram.radar.RadarDoc = hemogram.radar.build(cfg, oc, en, ctx, active_claims.clone(), all)
     let focus: Vec<hemogram.model.FocusDoc> = build_focus_docs(oc, en, vd, resume.clone(), radar.clone(), active_claims, cfg, ctx)
     State {
         resume,
@@ -704,6 +708,19 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
         focus_top: 0u64,
         msg: "loaded".clone(),
     }
+}
+
+/// Loads the live views: resume (OpenCode, Engram, Obsidian) and the worktree radar with claims.
+/// Scans every candidate (`all = true`): the first load (`load_state_animated`) never prunes,
+/// so a later refresh (key `r`) must not start silently dropping worktrees it already showed.
+pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let cfg: hemogram.config.Config = hemogram.config.load_config()
+    let ctx: hemogram.core.Ctx = hemogram.core.live_ctx("", 3u64)
+    let oc: hemogram.opencode.OcData = hemogram.opencode.load(cfg)
+    let en: hemogram.engram.EngData = hemogram.engram.load(cfg, ctx.now_utc.clone())
+    let vd: hemogram.vault.VaultData = hemogram.vault.load(cfg)
+    let active_claims: Vec<hemogram.claims.Claim> = hemogram.claims.load(hemogram.claims.file_path(cfg))
+    assemble_state(cfg, ctx, oc, en, vd, active_claims, true)
 }
 
 /// First load for `hemogram tui`: prints an animated spinner while the real sources are read and
@@ -873,6 +890,41 @@ priv fn test_state() -> State {
         radar_top: 0u64,
         focus_top: 0u64,
         msg: "loaded".clone(),
+    }
+}
+
+test "assemble_state with all=true keeps a missing-path and an idle candidate (load_state's contract)" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hemogram-tui-load-state")?
+        let fresh_path: str = "${tmp.path()}/fresh"
+        let idle_path: str = "${tmp.path()}/idle"
+        let missing_path: str = "${tmp.path()}/missing"
+        let made1: bool = try { std.sys.Fs.make_dir_all(fresh_path)?; true } catch { std.sys.IoError { .. } => false }
+        let made2: bool = try { std.sys.Fs.make_dir_all(idle_path)?; true } catch { std.sys.IoError { .. } => false }
+        assert made1 && made2
+        let day_ms: i64 = 86_400_000i64
+        let now: i64 = 1_000_000_000_000i64
+        let oc: hemogram.opencode.OcData = hemogram.opencode.OcData {
+            ok: true, error: "", schema: "session_v2",
+            sessions: [
+                hemogram.opencode.OcSession { id: "a", title: "t", agent: "thor", model: "m", base: fresh_path.clone(), directory: fresh_path.clone(), task: "fresh-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 1i64 * day_ms, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "b", title: "t", agent: "thor", model: "m", base: idle_path.clone(), directory: idle_path.clone(), task: "idle-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 95i64 * day_ms, is_child: false, automated: false },
+                hemogram.opencode.OcSession { id: "c", title: "t", agent: "thor", model: "m", base: missing_path.clone(), directory: missing_path.clone(), task: "missing-task", project: "apps", cost: 0.0, tokens_in: 0, tokens_out: 0, created_ms: 0, updated_ms: now - 1i64 * day_ms, is_child: false, automated: false },
+            ],
+            todos: [],
+        }
+        let en: hemogram.engram.EngData = hemogram.engram.EngData { ok: true, error: "", observations: 0, memories: [], due: 0, sessions: [] }
+        let vd: hemogram.vault.VaultData = hemogram.vault.VaultData { ok: true, error: "", notes: [], tasks: [] }
+        let cfg: hemogram.config.Config = hemogram.config.default_config("/home/u")
+        let ctx: hemogram.core.Ctx = hemogram.core.Ctx.new(now, "2026-12-23 00:00:00", "2026-12-23", "2026-12-23 00:00", "", 10u64)
+        provide { std.sys.Clock.Fixed } {
+            let s: State = assemble_state(cfg, ctx, oc, en, vd, [], true)
+            assert s.radar.worktrees.len() == 3u64
+            assert s.radar.pruned_missing == 0u64
+            assert s.radar.pruned_idle == 0u64
+        }
+        let closed: bool = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+        assert closed
     }
 }
 
