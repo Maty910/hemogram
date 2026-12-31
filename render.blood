@@ -275,6 +275,8 @@ pub fn render_claims(doc: hemogram.claims.ClaimsDoc, st: hemogram.style.Style) -
 pub fn render_worktrees(doc: hemogram.radar.RadarDoc, st: hemogram.style.Style, now_ms: i64, limit: u64) -> str needs { std.sys.Clock } {
     let out: str = "${st.bold_red("Hemogram worktrees")} · ${doc.generated_at} · active within ${doc.active_minutes}m · stale after ${doc.stale_days}d\n"
     out.push("${doc.active} active · ${doc.dirty} dirty · ${doc.stale} stale · ${doc.claims.len()} claims · ${doc.findings.len()} findings\n")
+    let pruned: u64 = doc.pruned_missing + doc.pruned_idle
+    if pruned > 0u64 { out.push(st.dim("+${pruned} pruned (--all to include)\n")) }
     if doc.claims.len() > 0 {
         out.push(st.bold_violet("\nclaims\n"))
         for c in doc.claims {
@@ -364,7 +366,7 @@ pub fn render_focus(doc: hemogram.model.FocusDoc, st: hemogram.style.Style) -> s
     }
     out.push("\n")
 
-    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
+    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64 || doc.hidden.pruned_worktrees > 0u64
     if !any {
         out.push("\n${st.dim("nothing in focus")}\n")
         return out
@@ -375,7 +377,7 @@ pub fn render_focus(doc: hemogram.model.FocusDoc, st: hemogram.style.Style) -> s
         for c in doc.claims { out.push(claim_line(st, c)) }
         out.push(hidden_note(st, doc.hidden.claims))
     }
-    if doc.worktrees.len() > 0u64 || doc.hidden.worktrees > 0u64 {
+    if doc.worktrees.len() > 0u64 || doc.hidden.worktrees > 0u64 || doc.hidden.pruned_worktrees > 0u64 {
         out.push("\n${st.bold_violet("worktrees")}\n")
         for w in doc.worktrees {
             let marker: str = if w.active { st.bold_red("*") } else { st.dim("-") }
@@ -391,6 +393,7 @@ pub fn render_focus(doc: hemogram.model.FocusDoc, st: hemogram.style.Style) -> s
             out.push("\n")
         }
         out.push(hidden_note(st, doc.hidden.worktrees))
+        if doc.hidden.pruned_worktrees > 0u64 { out.push("  ${st.dim("+${doc.hidden.pruned_worktrees} pruned (--all to include)")}\n") }
     }
     if doc.memories.len() > 0u64 || doc.hidden.memories > 0u64 {
         out.push("\n${st.bold_violet("engram memories")}\n")
@@ -457,7 +460,7 @@ pub fn render_focus_brief(doc: hemogram.model.FocusDoc) -> str {
     }
     out.push("\n")
 
-    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64
+    let any: bool = doc.claims.len() > 0u64 || doc.worktrees.len() > 0u64 || doc.memories.len() > 0u64 || doc.todos.len() > 0u64 || doc.tasks.len() > 0u64 || doc.sessions.len() > 0u64 || doc.notes.len() > 0u64 || doc.hidden.pruned_worktrees > 0u64
     if !any {
         out.push("\nNothing in focus.\n")
         return out
@@ -471,7 +474,7 @@ pub fn render_focus_brief(doc: hemogram.model.FocusDoc) -> str {
         }
         if doc.hidden.claims > 0u64 { out.push("- _+${doc.hidden.claims} hidden_\n") }
     }
-    if doc.worktrees.len() > 0u64 {
+    if doc.worktrees.len() > 0u64 || doc.hidden.pruned_worktrees > 0u64 {
         out.push("\n## Worktrees\n")
         for w in doc.worktrees {
             out.push("- `${w.task}`")
@@ -485,6 +488,7 @@ pub fn render_focus_brief(doc: hemogram.model.FocusDoc) -> str {
             out.push("\n")
         }
         if doc.hidden.worktrees > 0u64 { out.push("- _+${doc.hidden.worktrees} hidden_\n") }
+        if doc.hidden.pruned_worktrees > 0u64 { out.push("- _+${doc.hidden.pruned_worktrees} pruned (--all to include)_\n") }
     }
     if doc.memories.len() > 0u64 {
         out.push("\n## Engram memories\n")
@@ -623,7 +627,7 @@ test "focus renderers keep colors stripped and brief in markdown" {
         tasks: [hemogram.model.FocusTask { project: "apps", source: "vault", text: "Rotate secret", context: "apps/auth.md", date: "2026-12-23", tags: "#auth" }],
         sessions: [hemogram.model.FocusSession { project: "apps", id: "s1", title: "Token work", agent: "odin", model: "gpt", updated: "2026-12-23 15:00", worktree: "dev-342-fix", cost_usd: 1.0 }],
         notes: [hemogram.model.FocusNote { project: "apps", note: "apps/auth.md", title: "Auth notes", date: "2026-12-23", open_tasks: 1u64 }],
-        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 1u64, memories: 1u64, todos: 0u64, tasks: 0u64, sessions: 1u64, notes: 0u64 },
+        hidden: hemogram.model.FocusHidden { claims: 0u64, worktrees: 1u64, memories: 1u64, todos: 0u64, tasks: 0u64, sessions: 1u64, notes: 0u64, pruned_worktrees: 2u64 },
     }
     let plain: str = render_focus(doc.clone(), st)
     assert plain.contains("Hemogram focus")
@@ -632,6 +636,7 @@ test "focus renderers keep colors stripped and brief in markdown" {
     assert plain.contains("engram memories")
     assert plain.contains("Rotate tokens after login.")
     assert plain.contains("+1 hidden")
+    assert plain.contains("+2 pruned (--all to include)")
     let colored: str = render_focus(doc.clone(), hemogram.style.Style.colored())
     assert has_escape(colored)
     assert hemogram.style.strip_ansi(colored) == plain
@@ -641,6 +646,7 @@ test "focus renderers keep colors stripped and brief in markdown" {
     assert brief.contains("## Engram memories")
     assert brief.contains("Rotate tokens after login.")
     assert brief.contains("+1 hidden")
+    assert brief.contains("+2 pruned (--all to include)")
     assert !has_escape(brief)
 }
 
@@ -655,6 +661,7 @@ test "worktree radar renders findings and keeps colored text identical when stri
         worktrees: ws, active: 1u64, dirty: 1u64, stale: 1u64,
         findings: [hemogram.radar.FindingView { project: "apps", kind: "same_task".clone(), a: "dev-342-a".clone(), b: "dev-342-b".clone(), detail: "both target dev-342".clone() }],
         claims: [hemogram.claims.ClaimView { project: "apps".clone(), task: "dev-342-a".clone(), issue_key: "dev-342".clone(), agent: "odin".clone(), note: "writing tests".clone(), created: "2026-12-23 15:00".clone(), expires: "2026-12-23 17:00".clone(), created_ms: 1798027200000i64, expires_ms: 1798033200000i64, remaining_minutes: 65i64 }],
+        pruned_missing: 0u64, pruned_idle: 0u64,
     }
     provide { std.sys.Clock.Fixed } {
         let plain: str = render_worktrees(doc, st, 1798027200000i64, 8u64)
@@ -685,5 +692,26 @@ test "worktree radar renders findings and keeps colored text identical when stri
         assert hemogram.style.strip_ansi(cc) == cp
         let empty: hemogram.claims.ClaimsDoc = hemogram.claims.ClaimsDoc { generated_at: "2026-12-23 15:00", claims: [] }
         assert render_claims(empty, st).contains("no active claims")
+    }
+}
+
+test "render_worktrees shows a pruned note only when something was pruned" {
+    let st: hemogram.style.Style = hemogram.style.Style.plain()
+    let base: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
+        generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64,
+        worktrees: [], active: 0u64, dirty: 0u64, stale: 0u64,
+        findings: [], claims: [],
+        pruned_missing: 0u64, pruned_idle: 0u64,
+    }
+    provide { std.sys.Clock.Fixed } {
+        assert !render_worktrees(base, st, 1798027200000i64, 8u64).contains("pruned")
+        let pruned: hemogram.radar.RadarDoc = hemogram.radar.RadarDoc {
+            generated_at: "2026-12-23 15:00", active_minutes: 120i64, stale_days: 14i64,
+            worktrees: [], active: 0u64, dirty: 0u64, stale: 0u64,
+            findings: [], claims: [],
+            pruned_missing: 2u64, pruned_idle: 1u64,
+        }
+        let out: str = render_worktrees(pruned, st, 1798027200000i64, 8u64)
+        assert out.contains("+3 pruned (--all to include)")
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Worktree radar speed**: candidates whose path no longer exists, or idle longer than `radar_prune_days` (default 90, env `HEMOGRAM_RADAR_PRUNE_DAYS`), are pruned before the git scan; `--all` (CLI `worktrees`/`focus`) or `all: true` (MCP `hemogram_worktrees`/`hemogram_focus`) scans every candidate. The interactive `hemogram tui` always scans every candidate, including on a `r` refresh, so it never starts silently dropping a worktree it already showed. Surviving candidates are scanned concurrently everywhere (`std.tasks.run_workers`), including the CLI `worktrees`/`focus` commands, which show a live Blood-red/violet done/total progress bar driven by worker completions instead of a fixed per-candidate step (it terminates on worker completion even if a tick is lost); output is unchanged byte-for-byte modulo the new pruned-count note. A candidate path a stat call cannot check (e.g. a permission error) is kept and reported with a `git_error`, instead of being pruned as missing.
+
 ## 0.5.1 — 2026-12-30
 
 - **Toolchain**: moved to Blood **0.0.28** (`blood update` / `blood toolchain use`) and refreshed `package.lock` with `blood pkg update` (packages now pin `refs/tags/v0.0.28`).
@@ -13,7 +17,7 @@
 - **Session-start brief**: `hemogram focus --brief` prints a compact plain-Markdown context pack (no ANSI) for a session-start hook or for pasting into an agent.
 - **MCP**: new `hemogram_focus` tool (`query?`, `project?`, `limit?`) returning the focused text doc; nine tools total.
 - **TUI focus view**: third view (`3` / `f`, `Tab` cycles projects → radar → focus) showing the selected project's claims, worktrees, memories, todos, tasks, sessions and notes with hidden counts; `j`/`k` switches the project.
-- **CLI loading spinner**: every human CLI command (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) shows the same red/violet braille spinner on stderr while reading sources and scanning worktrees, with live `n / total` worktree progress, then clears it before output. It is only active when stderr is a TTY (pipes, `--json`/`--jsonl`, MCP and `TERM=dumb` stay clean; `HEMOGRAM_NO_SPINNER=1` disables it).
+- **CLI loading spinner**: every human CLI command (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) shows the same red/violet braille spinner on stderr while reading sources, then clears it before output. `focus` and `worktrees` switch to a live done/total progress bar while the worktree scan runs concurrently, redrawn from worker completions (a pulsing Blood-red marker, a violet-bracketed fill bar and elapsed time) rather than a fixed per-candidate step. It is only active when stderr is a TTY (pipes, `--json`/`--jsonl`, MCP and `TERM=dumb` stay clean; `HEMOGRAM_NO_SPINNER=1` disables it).
 - New `focus.blood` module and `FocusDoc` JSON views; `engram.blood` gains read-only FTS search; focus renderers added for terminal and Markdown; new `progress.blood` spinner. 45 unit tests.
 
 ## 0.4.1 — 2026-12-28

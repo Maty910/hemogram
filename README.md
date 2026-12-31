@@ -124,7 +124,7 @@ hemogram brief     [--project P] [--limit N] [--json]             # the same as 
 hemogram focus     [QUERY] [--project P] [--limit N] [--brief]    # focused context: claims, worktrees, ranked memories, todos
 hemogram usage     [--days N] [--json | --jsonl]                  # cost, tokens and runs per project, agent role and model
 hemogram tasks     [--project P] [--since N] [--json | --jsonl]   # open checkboxes from the vault
-hemogram worktrees [--project P] [--json | --jsonl]               # radar: branch, dirty files, collisions, claims, stale
+hemogram worktrees [--project P] [--all] [--json | --jsonl]       # radar: branch, dirty files, collisions, claims, stale
 hemogram claims    [--project P] [--json]                         # active claims (leases) from Hemogram's state file
 hemogram claim     <task> --project P [--agent A] [--note TEXT] [--ttl-minutes N] [--force]
 hemogram release   <task> --project P [--agent A]                 # release matching active claims
@@ -145,7 +145,7 @@ hemogram init                                                     # write a conf
 | `--brief` | `focus`: print the pack as plain Markdown for pasting or a session-start hook. |
 | `--agent A`, `--note TEXT`, `--ttl-minutes N`, `--force` | `claim` / `release`: who holds the lease, a short note, lease length (default from config: 240) and takeover of another agent's live claim. |
 
-Human CLI commands (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) show an inline braille loading spinner on **stderr** while reading sources and scanning worktrees, then clear it before printing output. It only activates when stderr is a TTY, so pipes, redirected output, `--json`/`--jsonl` pipelines and `hemogram mcp` stay clean; set `HEMOGRAM_NO_SPINNER=1` (or `TERM=dumb`) to disable it.
+Human CLI commands (`resume`, `brief`, `focus`, `usage`, `tasks`, `worktrees`, `claims`, `claim`, `release`, `health`) show an inline braille loading spinner on **stderr** while reading sources, then clear it before printing output. `focus` and `worktrees` scan candidate worktrees concurrently and switch the spinner to a live done/total progress bar — a pulsing Blood-red marker, a violet-bracketed fill bar and elapsed time — driven by worker completions as they actually finish, not a fixed per-candidate step. It only activates when stderr is a TTY, so pipes, redirected output, `--json`/`--jsonl` pipelines and `hemogram mcp` stay clean; set `HEMOGRAM_NO_SPINNER=1` (or `TERM=dumb`) to disable it.
 
 **Pipe `--json` into `bjq`** (from the [Blood tool suite](https://blood-lang.org); `jq` works too):
 
@@ -211,6 +211,8 @@ The same project focus is the third TUI view (`3` / `f`).
 
 It finds candidates in the OpenCode and Engram session directories, then reads each existing worktree with Blood's own read-only git library (`pkg/git`: refs, index and working-tree status, `.gitignore` via `pkg/walk`). No `git` binary is spawned and nothing in the repository is written.
 
+Candidates whose path no longer exists, or that have had no session activity for `radar_prune_days` (default 90), are pruned before the git scan; pass `--all` (CLI) or `all: true` (MCP) to scan every candidate instead.
+
 ```console
 $ hemogram worktrees --project apps
 Hemogram worktrees · 2026-12-23 15:20 · active within 120m · stale after 14d
@@ -235,6 +237,7 @@ findings
 | **overlap** | Two worktrees of the same project with at least one shared dirty path. |
 | **same_task** | Two worktrees whose slugs share an issue key (`dev-342-*` → `dev-342`). |
 | **stale** | Dirty worktree with no session activity for `stale_days` (default 14). |
+| **pruned** | Missing path or idle longer than `radar_prune_days` (default 90); skipped before the git scan unless `--all`. |
 | **path missing** / **not a git worktree** | Shown explicitly instead of silently dropping the candidate. |
 
 The radar is also exposed as the MCP tool `hemogram_worktrees`, so an agent can call it before creating a branch. Full data is available with `--json` (counts, branches, paths, per-file list up to 64 entries, findings with details).
@@ -382,6 +385,7 @@ Everything is optional. Precedence: defaults → `~/.config/hemogram/config.toml
 # daily_folder = "Daily Notes"
 # active_minutes = 120               # worktree radar: activity window
 # stale_days = 14                    # worktree radar: dirty worktrees older than this are stale
+# radar_prune_days = 90              # worktree radar: skip candidates idle longer than this (--all to include)
 # state_dir = "~/.local/state/hemogram"  # claims.json lives here
 # claim_ttl_minutes = 240            # default lease length for hemogram claim
 
@@ -404,6 +408,7 @@ keywords = ["TASK-", "Reports"]
 | `HEMOGRAM_VAULT` | Obsidian vault path |
 | `HEMOGRAM_CONFIG` | Config file path |
 | `HEMOGRAM_STATE_DIR` | Directory holding `claims.json` |
+| `HEMOGRAM_RADAR_PRUNE_DAYS` | Worktree radar idle-prune window (days) |
 | `HEMOGRAM_NO_SPINNER` | Non-empty disables the CLI loading spinner on stderr |
 
 Notes are assigned to a project by its rule when one exists, otherwise by the lowercase project key appearing in the note path or title. Keywords are case-sensitive so acronyms such as `TASK-` do not match words like `task-list`. Daily notes are read by their file name (`YYYY-MM-DD.md` or `YYYY-MM-DD ...md`) anywhere under `daily_folder`.

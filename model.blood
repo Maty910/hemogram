@@ -233,6 +233,7 @@ pub struct FocusHidden {
     pub tasks: u64,
     pub sessions: u64,
     pub notes: u64,
+    pub pruned_worktrees: u64,
 }
 
 @derive(std.Json)
