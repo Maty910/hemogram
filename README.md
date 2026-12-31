@@ -57,6 +57,7 @@ journal 2026-12-23 · Daily Notes/2026-12-23.md · 2 open
 ## Contents
 
 - [Install](#install)
+- [Setup](#setup)
 - [How it works](#how-it-works)
 - [CLI](#cli)
 - [Focus](#focus)
@@ -87,11 +88,36 @@ blood test
 blood build -o ~/.local/bin/hemogram
 hemogram health
 
-# 3. Optional config template (never overwrites)
+# 3. Optional config: an interactive wizard on a terminal, an example template otherwise
 hemogram init
 ```
 
 > **Requirements at a glance:** a local OpenCode 2.x database (`session_v2`, tested on 2.6.7); Engram 3.x and an Obsidian vault are optional — missing sources are reported, never fatal.
+
+---
+
+## Setup
+
+`hemogram init` writes `~/.config/hemogram/config.toml`. On a terminal (both stdin and stdout a
+TTY) it runs a short interactive wizard: one prompt per field (OpenCode database, Engram
+database, Obsidian vault, state directory, an optional initial project rule), each validated
+before you move on — press enter to accept the default, or type `abort` to cancel without writing
+anything. It shows the exact TOML it is about to write and asks for confirmation; if a config
+already exists it asks to back it up (`config.toml.bak-<suffix>`) before replacing it.
+
+Anywhere else — a script, a pipe, CI — it never prompts: it writes the commented example template
+(or a config built from the flags below) and never overwrites an existing file.
+
+```sh
+hemogram init                                                     # interactive on a terminal, example template otherwise
+hemogram init --yes                                               # always non-interactive, even on a terminal
+hemogram init --yes --opencode-db PATH --engram-db PATH --vault PATH --state-dir PATH
+```
+
+`--opencode-db`, `--engram-db`, `--vault` and `--state-dir` work with or without `--yes`: on a
+terminal they prefill the wizard's defaults, non-interactively they are baked straight into the
+written config. If OpenCode doesn't already register `hemogram` as an MCP server (see
+[MCP server](#mcp-server)), finishing the interactive wizard prints the snippet to add.
 
 ---
 
@@ -131,7 +157,8 @@ hemogram release   <task> --project P [--agent A]                 # release matc
 hemogram tui                                                      # interactive terminal UI (project detail + radar + focus)
 hemogram health    [--json]                                       # source status, database sizes, free pages, warnings
 hemogram mcp                                                      # MCP server over stdio (JSON-RPC 2.0, one message per line)
-hemogram init                                                     # write a config template
+hemogram init [--yes] [--opencode-db P] [--engram-db P] [--vault P] [--state-dir P]
+                                                                   # interactive wizard on a terminal, config template otherwise
 ```
 
 | Flag | Meaning |
